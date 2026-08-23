@@ -10,9 +10,12 @@ namespace ChatApp.AI.SemanticKernel;
 /// </summary>
 internal static partial class KnowledgeImageSelection
 {
-    private const string MarkerPrefix = "[[knowledge-image";
+    private static readonly string[] MarkerPrefixes = ["[[knowledge-image", "[[suggested-reply"];
 
-    internal sealed record Result(string Text, IReadOnlyList<int> DocumentIds);
+    internal sealed record Result(
+        string Text,
+        IReadOnlyList<int> DocumentIds,
+        IReadOnlyList<string> SuggestedReplies);
 
     public static Result Parse(string raw, IReadOnlyCollection<KnowledgeImageHit> candidates, int maxImages = 3)
     {
@@ -27,8 +30,16 @@ internal static partial class KnowledgeImageSelection
             selected.Add(id);
         }
 
-        var clean = ImageMarkerRegex().Replace(raw, string.Empty).Trim();
-        return new Result(clean, selected);
+        var suggestions = SuggestionMarkerRegex().Matches(raw)
+            .Select(match => match.Groups[1].Value.Trim())
+            .Where(option => option.Length is > 0 and <= 24)
+            .Distinct(StringComparer.Ordinal)
+            .Take(3)
+            .ToList();
+
+        var clean = ImageMarkerRegex().Replace(raw, string.Empty);
+        clean = SuggestionMarkerRegex().Replace(clean, string.Empty).Trim();
+        return new Result(clean, selected, suggestions);
     }
 
     internal sealed class StreamFilter
@@ -53,11 +64,11 @@ internal static partial class KnowledgeImageSelection
                     continue;
                 }
 
-                var marker = IndexOf(_pending, MarkerPrefix, StringComparison.OrdinalIgnoreCase);
+                var (marker, prefixLength) = FindEarliestMarker(_pending);
                 if (marker >= 0)
                 {
                     output.Append(_pending.ToString(0, marker));
-                    _pending.Remove(0, marker + MarkerPrefix.Length);
+                    _pending.Remove(0, marker + prefixLength);
                     _insideMarker = true;
                     continue;
                 }
@@ -86,18 +97,41 @@ internal static partial class KnowledgeImageSelection
 
             var tail = _pending.ToString();
             _pending.Clear();
-            return ImageMarkerRegex().Replace(tail, string.Empty);
+            tail = ImageMarkerRegex().Replace(tail, string.Empty);
+            return SuggestionMarkerRegex().Replace(tail, string.Empty);
         }
 
         private static int LongestMarkerPrefixSuffix(StringBuilder value)
         {
-            var max = Math.Min(value.Length, MarkerPrefix.Length - 1);
-            for (var length = max; length > 0; length--)
+            var longest = 0;
+            foreach (var prefix in MarkerPrefixes)
             {
-                var suffix = value.ToString(value.Length - length, length);
-                if (MarkerPrefix.StartsWith(suffix, StringComparison.OrdinalIgnoreCase)) return length;
+                var max = Math.Min(value.Length, prefix.Length - 1);
+                for (var length = max; length > longest; length--)
+                {
+                    var suffix = value.ToString(value.Length - length, length);
+                    if (prefix.StartsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        longest = length;
+                        break;
+                    }
+                }
             }
-            return 0;
+            return longest;
+        }
+
+        private static (int Index, int PrefixLength) FindEarliestMarker(StringBuilder value)
+        {
+            var earliest = -1;
+            var prefixLength = 0;
+            foreach (var prefix in MarkerPrefixes)
+            {
+                var index = IndexOf(value, prefix, StringComparison.OrdinalIgnoreCase);
+                if (index < 0 || (earliest >= 0 && index >= earliest)) continue;
+                earliest = index;
+                prefixLength = prefix.Length;
+            }
+            return (earliest, prefixLength);
         }
 
         private static int IndexOf(StringBuilder value, string needle, StringComparison comparison)
@@ -109,4 +143,7 @@ internal static partial class KnowledgeImageSelection
 
     [GeneratedRegex(@"\[\[knowledge-image\s*:\s*(\d+)\s*\]\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ImageMarkerRegex();
+
+    [GeneratedRegex(@"\[\[suggested-reply\s*:\s*([^\]\r\n]*)\]\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SuggestionMarkerRegex();
 }

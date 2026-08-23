@@ -36,7 +36,7 @@
                         </Border>
                         <TextBox Text="{Binding Avatar}" MaxLength="8" Width="72" VerticalAlignment="Center"
                                  IsVisible="{Binding HasImageAvatar, Converter={StaticResource Bool2VisInv}}"
-                                 Watermark="emoji"/>
+                                 PlaceholderText="emoji"/>
                         <Button Classes="ghost" Content="从知识库匹配" Command="{Binding MatchAvatarCommand}"
                                 IsEnabled="{Binding !IsSaving}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                         <Button Classes="ghost" Content="改用 emoji" Command="{Binding UseEmojiAvatarCommand}"
@@ -53,7 +53,7 @@
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="名称 *" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSubBrush}"/>
-                    <TextBox Grid.Column="1" Text="{Binding Name}" Watermark="例如：林溪"/>
+                    <TextBox Grid.Column="1" Text="{Binding Name}" PlaceholderText="例如：林溪"/>
                 </Grid>
                 <!-- 3. 用户扮演角色 -->
                 <Grid Margin="0,0,0,12">
@@ -64,7 +64,7 @@
                     <TextBlock Grid.Column="0" Text="你扮演谁" VerticalAlignment="Top" Margin="0,8" FontSize="12" Foreground="{DynamicResource TextSubBrush}"/>
                     <StackPanel Grid.Column="1">
                         <TextBox Text="{Binding UserPersona}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56"
-                                 Watermark="例如：博士；或：你是罗德岛的博士，与凯尔希长期并肩工作。"/>
+                                 PlaceholderText="例如：博士；或：你是罗德岛的博士，与凯尔希长期并肩工作。"/>
                         <TextBlock Text="告诉角色如何称呼你、你们是什么关系；留空时按普通用户处理。"
                                    FontSize="10" Foreground="{DynamicResource TextSubBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
@@ -101,7 +101,7 @@
                     <TextBlock Grid.Column="0" Text="补充设定" VerticalAlignment="Top" Margin="0,8" FontSize="12" Foreground="{DynamicResource TextSubBrush}"/>
                     <StackPanel Grid.Column="1">
                         <TextBox Text="{Binding SupplementaryPrompt}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="96"
-                                 Watermark="人设、背景、说话风格等补充设定（可选，支持多行）。例如：性格温柔但坚定，说话简洁，熟悉泰拉世界观。"/>
+                                 PlaceholderText="人设、背景、说话风格等补充设定（可选，支持多行）。例如：性格温柔但坚定，说话简洁，熟悉泰拉世界观。"/>
                         <TextBlock Text="简洁填写角色的核心人设与补充规则，将作为系统提示注入；留空则仅按基础信息对话。"
                                    FontSize="10" Foreground="{DynamicResource TextSubBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
@@ -149,7 +149,7 @@
                             <TextBlock Grid.Column="0" Text="示范对话" VerticalAlignment="Top" Margin="0,8" FontSize="12" Foreground="{DynamicResource TextSubBrush}"/>
                             <StackPanel Grid.Column="1">
                                 <TextBox Text="{Binding DialogueExamples}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="120"
-                                         Watermark="用户：今天有点累。&#10;角色：那就先歇一会儿，我陪你安静坐着。"/>
+                                         PlaceholderText="用户：今天有点累。&#10;角色：那就先歇一会儿，我陪你安静坐着。"/>
                                 <TextBlock Text="建议填写 6–12 组真实、多样的多轮示范；这些内容只用于模仿语气，不作为设定事实。"
                                            FontSize="10" Foreground="{DynamicResource TextSubBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                             </StackPanel>

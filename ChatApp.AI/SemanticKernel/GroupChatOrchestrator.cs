@@ -25,6 +25,8 @@ public class GroupChatOrchestrator : IGroupChatService
     private readonly IRoleService _roles;
     private readonly IMemoryService _memory;
     private readonly IKnowledgeService _knowledge;
+    private readonly ISceneDirectorService _sceneDirector;
+    private readonly ISceneLifecycleService _sceneLifecycle;
     private readonly ILogger<GroupChatOrchestrator> _logger;
 
     /// <summary>Per-conversation+role knowledge recall dedup (3.3).</summary>
@@ -36,6 +38,8 @@ public class GroupChatOrchestrator : IGroupChatService
         IRoleService roles,
         IMemoryService memory,
         IKnowledgeService knowledge,
+        ISceneDirectorService sceneDirector,
+        ISceneLifecycleService sceneLifecycle,
         ILogger<GroupChatOrchestrator> logger)
     {
         _config = config;
@@ -43,15 +47,18 @@ public class GroupChatOrchestrator : IGroupChatService
         _roles = roles;
         _memory = memory;
         _knowledge = knowledge;
+        _sceneDirector = sceneDirector;
+        _sceneLifecycle = sceneLifecycle;
         _logger = logger;
     }
 
-    public async Task<IReadOnlyList<Message>> SendAsync(
+    public async Task<GroupChatTurnResult> SendAsync(
         int conversationId,
         string userText,
         IProgress<GroupChatEvent>? progress = null,
         CancellationToken ct = default,
-        IReadOnlyList<int>? mentionedRoleIds = null)
+        IReadOnlyList<int>? mentionedRoleIds = null,
+        bool persistUserMessage = true)
     {
         if (string.IsNullOrWhiteSpace(userText))
             throw new ArgumentException("消息不能为空。", nameof(userText));
@@ -64,6 +71,26 @@ public class GroupChatOrchestrator : IGroupChatService
             ?? throw new InvalidOperationException("会话不存在。");
         if (conv.Type != ConversationType.Group)
             throw new InvalidOperationException("该会话不是群聊。");
+
+        SceneDecision? sceneDecision = null;
+        if (conv.Origin == ConversationOrigin.AutoScene)
+        {
+            sceneDecision = await _sceneDirector.AnalyzeSceneAsync(conv, userText, ct);
+            foreach (var roleId in sceneDecision.EnteringRoleIds)
+            {
+                var enteringRole = await _roles.GetAsync(roleId, ct);
+                var source = enteringRole is not null && userText.Contains(enteringRole.Name, StringComparison.OrdinalIgnoreCase)
+                    ? SceneParticipantSource.UserIntroduced
+                    : SceneParticipantSource.AiIntroduced;
+                await _sceneLifecycle.AddParticipantAsync(conversationId, roleId, source, ct);
+            }
+            foreach (var roleId in sceneDecision.LeavingRoleIds)
+                await _sceneLifecycle.RemoveParticipantAsync(conversationId, roleId, ct);
+            if (!string.IsNullOrWhiteSpace(sceneDecision.Location) && sceneDecision.Location != conv.SceneLocation)
+                await _sceneLifecycle.UpdateLocationAsync(conversationId, sceneDecision.Location, ct);
+            mentionedRoleIds = (mentionedRoleIds ?? Array.Empty<int>())
+                .Concat(sceneDecision.TargetRoleIds).Distinct().ToList();
+        }
 
         var members = await _history.GetMembersAsync(conversationId, ct);
         if (members.Count == 0)
@@ -83,14 +110,18 @@ public class GroupChatOrchestrator : IGroupChatService
             throw new InvalidOperationException("群聊成员角色均不存在。");
 
         // 1. Persist user message (RoleId = 0 = "no specific role" for user).
-        await _history.AddMessageAsync(new Message
+        if (persistUserMessage)
         {
-            ConversationId = conversationId,
-            RoleId = 0,
-            Author = MessageAuthor.User,
-            Content = userText,
-            TokenEstimate = EstimateTokens(userText, settings)
-        }, ct);
+            await _history.AddMessageAsync(new Message
+            {
+                ConversationId = conversationId,
+                RoleId = 0,
+                Author = MessageAuthor.User,
+                Content = userText,
+                SceneSessionId = conv.SceneSessionId,
+                TokenEstimate = EstimateTokens(userText, settings)
+            }, ct);
+        }
 
         // 2. Build the group transcript (recent window, including the user message just added).
         var window = await _history.GetMessagesAsync(conversationId, settings.ContextWindowSize, ct);
@@ -98,14 +129,15 @@ public class GroupChatOrchestrator : IGroupChatService
         var retrievalQuery = ChatOrchestrator.BuildRetrievalQuery(window);
 
         // 3. Pick speakers.
-        var speakerIds = settings.GroupChat.Mode == GroupChatMode.Hybrid
+        var useDirectorSelection = conv.Origin == ConversationOrigin.AutoScene || settings.GroupChat.Mode == GroupChatMode.Hybrid;
+        var speakerIds = useDirectorSelection
             ? await PickSpeakersHybridAsync(settings, rolesById, members, userText, transcript, ct)
             : members.Select(m => m.RoleId).ToList();
 
         // Hybrid uses MaxSpeakersPerTurn as the requested number of speakers. The
         // director may return fewer names, so fill the remainder in display order.
         // This guarantees that a two-member group produces two replies by default.
-        if (settings.GroupChat.Mode == GroupChatMode.Hybrid)
+        if (settings.GroupChat.Mode == GroupChatMode.Hybrid && conv.Origin != ConversationOrigin.AutoScene)
         {
             speakerIds = CompleteHybridSelection(
                 speakerIds, members, rolesById, settings.GroupChat.MaxSpeakersPerTurn);
@@ -117,11 +149,13 @@ public class GroupChatOrchestrator : IGroupChatService
             var validMentioned = mentionedRoleIds.Where(rolesById.ContainsKey).Distinct().ToList();
             if (validMentioned.Count > 0)
             {
-                if (settings.GroupChat.Mode == GroupChatMode.Hybrid)
+                if (useDirectorSelection)
                 {
                     var targetCount = Math.Clamp(settings.GroupChat.MaxSpeakersPerTurn, 1, rolesById.Count);
                     var combined = validMentioned.Concat(speakerIds).Distinct().ToList();
-                    speakerIds = CompleteHybridSelection(combined, members, rolesById, targetCount);
+                    speakerIds = conv.Origin == ConversationOrigin.AutoScene
+                        ? combined.Where(rolesById.ContainsKey).Take(targetCount).ToList()
+                        : CompleteHybridSelection(combined, members, rolesById, targetCount);
                     var ordered = validMentioned.Where(rolesById.ContainsKey).ToList();
                     foreach (var id in speakerIds)
                         if (!ordered.Contains(id)) ordered.Add(id);
@@ -169,7 +203,7 @@ public class GroupChatOrchestrator : IGroupChatService
                 role.Id, knowledgeResult.Status, knowledgeResult.Hits.Count, knowledgeResult.ImageHits.Count);
 
             var systemPrompt = ChatOrchestrator.BuildSystemPrompt(role, memoryHits, knowledgeResult, knowledgeResult.ImageHits)
-                + BuildGroupRules(role, rolesById, settings.GroupChat);
+                + BuildGroupRules(role, rolesById, settings.GroupChat, conv.Origin == ConversationOrigin.AutoScene);
             var skHistory = new ChatHistory(systemPrompt);
             skHistory.AddUserMessage(transcript + $"\n\n请以 {role.Name} 的身份发言。");
 
@@ -206,6 +240,10 @@ public class GroupChatOrchestrator : IGroupChatService
                 Author = MessageAuthor.Assistant,
                 Content = reply,
                 CitedDocumentIds = MessageCitations.Format(citedIds),
+                SuggestedReplies = MessageSuggestions.Format(selection.SuggestedReplies),
+                SpeakerNameSnapshot = role.Name,
+                SpeakerAvatarSnapshot = role.Avatar,
+                SceneSessionId = conv.SceneSessionId,
                 TokenEstimate = EstimateTokens(reply, settings),
                 Attachments = attachments.ToList()
             }, ct);
@@ -224,7 +262,21 @@ public class GroupChatOrchestrator : IGroupChatService
         }
 
         progress?.Report(new TurnFinished());
-        return results;
+        if (conv.Origin == ConversationOrigin.AutoScene && sceneDecision?.Action == SceneAction.Close)
+        {
+            var summary = string.IsNullOrWhiteSpace(sceneDecision.Summary)
+                ? BuildSceneSummary(window.Concat(results).ToList(), rolesById)
+                : sceneDecision.Summary;
+            var closed = await _sceneLifecycle.CloseAsync(conversationId, summary, sceneDecision.Reason, ct);
+            if (settings.EnableLongTermMemory)
+            {
+                // The durable SceneSession summary is already committed. Vector indexing must
+                // not delay the required UI return to private chat.
+                _ = IndexSceneSummaryAsync(conv, closed.ParentConversationId, summary);
+            }
+            return new GroupChatTurnResult(results, closed.ParentConversationId, SceneClosed: true);
+        }
+        return new GroupChatTurnResult(results);
     }
 
     private async Task<IReadOnlyList<VectorSearchHit>> RecallMemoryBestEffortAsync(
@@ -434,7 +486,7 @@ public class GroupChatOrchestrator : IGroupChatService
     }
 
     /// <summary>Group-chat rules appended to each speaker's system prompt.</summary>
-    private static string BuildGroupRules(Role role, IReadOnlyDictionary<int, Role> rolesById, GroupChatSettings g)
+    private static string BuildGroupRules(Role role, IReadOnlyDictionary<int, Role> rolesById, GroupChatSettings g, bool autoScene = false)
     {
         var sb = new StringBuilder();
         sb.Append("\n\n[群聊规则]\n");
@@ -443,13 +495,49 @@ public class GroupChatOrchestrator : IGroupChatService
         sb.Append("下面是群聊记录，每行以 `[说话者名]` 开头；其中标注为 `")
           .Append(role.Name).Append("` 的是你本人之前说过的话。\n");
         sb.Append("请始终以 ").Append(role.Name).Append(" 的身份回复，不要跳出角色，不要透露你是AI模型。\n");
+        if (autoScene)
+        {
+            sb.Append("这是从主角色私聊自然展开的临时多角色场景。始终把叙事镜头聚焦在用户扮演的角色：根据用户文字、尤其括号内动作，合理补全用户角色可观察到的动作、姿态、反应与处境，但不要替用户决定关键选择、台词、内心结论或不可逆行动。\n");
+            sb.Append("保持每位角色独立的知识、立场和说话习惯；可互相回应、打断、暂时沉默，不按固定轮次点名报幕。适量加入有功能的环境与动作描写，并让工作节点（文件、会议、检查、医疗等）和吃饭、睡眠、休息等生活节点自然交织。\n");
+            sb.Append("一次可说多句话并推进一至两个具体事件。需要用户决定时，以环境变化、可用时间或资源、明确下一步线索来开放式引导；参考选项只通过文末 [[suggested-reply:方向]] 标记提供，不要让选项替用户作决定。\n");
+        }
         if (g.RespondToOtherAgents)
-            sb.Append("你可以回应用户，也可以回应或反驳其他角色。发言要简短自然，不必附和别人，可提出不同观点。\n");
+            sb.Append("你可以回应用户，也可以回应或反驳其他角色，不必附和别人，可提出不同观点。单次发言通常使用 3—7 句话，可分成 3—5 个短段，并穿插一至两处有作用的动作或环境反馈；不要只说一句便停下。\n");
         else
-            sb.Append("请主要回应用户。发言要简短自然。\n");
+            sb.Append("请主要回应用户。单次发言通常使用 3—7 句话，可分成 3—5 个短段，并穿插一至两处有作用的动作或环境反馈；不要只说一句便停下。\n");
         return sb.ToString();
     }
 
     private static int EstimateTokens(string text, AiSettings settings)
         => Math.Max(1, (int)(text.Length / Math.Max(0.1, settings.CharsPerToken)));
+
+    internal static string BuildSceneSummary(IReadOnlyList<Message> messages, IReadOnlyDictionary<int, Role> rolesById)
+    {
+        var meaningful = messages.Where(m => m.Author != MessageAuthor.System).TakeLast(12).Select(m =>
+        {
+            var speaker = m.Author == MessageAuthor.User ? "用户" :
+                rolesById.TryGetValue(m.RoleId, out var role) ? role.Name : m.SpeakerNameSnapshot;
+            var content = m.Content.Replace('\n', ' ').Trim();
+            if (content.Length > 80) content = content[..80] + "…";
+            return $"{speaker}：{content}";
+        });
+        var summary = "场景摘要：" + string.Join("；", meaningful);
+        return summary.Length <= 600 ? summary : summary[..600];
+    }
+
+    private async Task IndexSceneSummaryAsync(Conversation scene, int parentConversationId, string summary)
+    {
+        try
+        {
+            var mainRoleId = scene.ParentConversationId is int parentId
+                ? (await _history.GetConversationAsync(parentId, CancellationToken.None))?.RoleId
+                : null;
+            if (mainRoleId is int sourceRoleId)
+                await _memory.RememberAsync(sourceRoleId, parentConversationId, summary, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Scene summary was persisted, but vector memory indexing failed for scene {Id}.", scene.SceneSessionId);
+        }
+    }
 }

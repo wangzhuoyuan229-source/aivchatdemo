@@ -97,6 +97,14 @@ public partial class MainViewModel : ViewModelBase, INavigation
         var convs = await history.GetConversationsAsync(role.Id);
         if (convs.Count > 0)
         {
+            var activeScene = await _services.GetRequiredService<ISceneLifecycleService>()
+                .FindActiveForParentAsync(convs[0].Id);
+            if (activeScene is not null)
+            {
+                await Chat.LoadGroupAsync(activeScene.Id);
+                RightView = Chat;
+                return;
+            }
             // 恢复最近一次会话及其历史消息
             await Chat.LoadAsync(convs[0].Id);
         }

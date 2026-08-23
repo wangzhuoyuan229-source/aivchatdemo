@@ -1,6 +1,7 @@
 <Application x:Class="ChatApp.UI.App"
              xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:input="using:Avalonia.Input"
              xmlns:vm="using:ChatApp.UI.ViewModels"
              xmlns:views="using:ChatApp.UI.Views"
              RequestedThemeVariant="Light">
@@ -92,6 +93,7 @@
       <Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
     <Style Selector="TextBox">
+      <Setter Property="input:InputMethod.IsInputMethodEnabled" Value="True"/>
       <Setter Property="MinHeight" Value="40"/>
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="Padding" Value="11,8"/>

@@ -53,6 +53,11 @@ public class Role
     /// <summary>True for factory-seeded roles, false for user-created roles.</summary>
     public bool IsPreset { get; set; } = true;
 
+    /// <summary>Knowledge-grounded scene roles are persisted for history/memory but hidden from the role library.</summary>
+    public bool IsHiddenSceneRole { get; set; }
+
+    public string SceneSourceDocumentIds { get; set; } = string.Empty;
+
     /// <summary>UI-only count populated by the role list; not persisted by EF Core.</summary>
     [System.ComponentModel.DataAnnotations.Schema.NotMapped]
     public int KnowledgeGroupCount { get; set; }

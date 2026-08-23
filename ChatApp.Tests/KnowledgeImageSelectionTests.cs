@@ -39,6 +39,31 @@ public class KnowledgeImageSelectionTests
     }
 
     [Fact]
+    public void SuggestedRepliesAreHiddenParsedDeduplicatedAndLimited()
+    {
+        var raw = "你想先做什么？" +
+                  "[[suggested-reply:先去检查]][[suggested-reply:问清楚情况]]" +
+                  "[[suggested-reply:先去检查]][[suggested-reply:暂时观察]][[suggested-reply:离开这里]]";
+
+        var result = KnowledgeImageSelection.Parse(raw, Candidates);
+
+        Assert.Equal("你想先做什么？", result.Text);
+        Assert.Equal(new[] { "先去检查", "问清楚情况", "暂时观察" }, result.SuggestedReplies);
+    }
+
+    [Fact]
+    public void StreamFilterHidesSuggestedReplyMarkerSplitAcrossChunks()
+    {
+        var filter = new KnowledgeImageSelection.StreamFilter();
+        var visible = filter.Push("你想怎么做？[[sug") +
+                      filter.Push("gested-reply:先看看]]") +
+                      filter.Complete();
+
+        Assert.Equal("你想怎么做？", visible);
+        Assert.DoesNotContain("suggested-reply", visible);
+    }
+
+    [Fact]
     public void PromptProvidesMetadataButNotOriginalImageBytes()
     {
         var prompt = ChatOrchestrator.BuildSystemPrompt(

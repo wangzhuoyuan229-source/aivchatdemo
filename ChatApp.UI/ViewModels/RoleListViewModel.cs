@@ -70,7 +70,7 @@ public partial class RoleListViewModel : ViewModelBase
         try
         {
             var convs = await _history.GetConversationsAsync();
-            var groups = convs.Where(c => c.Type == ConversationType.Group).ToList();
+            var groups = convs.Where(c => c.Type == ConversationType.Group && c.Origin == ConversationOrigin.Manual).ToList();
             if (groups.Count == 0) return;
 
             var allRoles = await _roleService.GetAllAsync();

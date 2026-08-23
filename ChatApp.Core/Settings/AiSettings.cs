@@ -172,6 +172,14 @@ public class AiSettings
             }
         }
 
+        if (Uri.TryCreate(ApiBaseUrl, UriKind.Absolute, out var siliconFlowUri) &&
+            siliconFlowUri.Host.EndsWith("siliconflow.cn", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(ChatModel?.Trim(), "dsv4flash", StringComparison.OrdinalIgnoreCase))
+        {
+            ChatModel = DefaultChatModel;
+            changed = true;
+        }
+
         if (Uri.TryCreate(ApiBaseUrl, UriKind.Absolute, out var chatUri) &&
             chatUri.Host.EndsWith("deepseek.com", StringComparison.OrdinalIgnoreCase) &&
             ChatModel is "deepseek-chat" or "deepseek-reasoner" or "default_model")

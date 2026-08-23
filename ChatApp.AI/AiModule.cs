@@ -13,6 +13,7 @@ services.AddSingleton<IMultimodalClient>(_ => new MultimodalClient(new HttpClien
         services.AddSingleton<IEmbeddingService, OpenAIEmbeddingService>();
         services.AddSingleton<IChatService, ChatOrchestrator>();
         services.AddSingleton<IGroupChatService, GroupChatOrchestrator>();
+        services.AddSingleton<ISceneDirectorService, SceneDirectorService>();
         services.AddSingleton<IMemoryService, MemoryService>();
         services.AddSingleton<IKnowledgeService, KnowledgeService>();
         services.AddSingleton<IApiProbeService, ApiProbeService>();

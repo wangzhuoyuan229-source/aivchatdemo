@@ -1,5 +1,4 @@
 using Avalonia.Controls;
-using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
 
@@ -25,10 +24,7 @@ public partial class InputDialog : Window
     private void InitializeComponent() => AvaloniaXamlLoader.Load(this);
     private void Ok_Click(object? sender, RoutedEventArgs e) => Confirm();
 
-    private void InputBox_KeyDown(object? sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter) Confirm();
-    }
+    private void InputBox_SubmitRequested(object? sender, EventArgs e) => Confirm();
 
     private void Cancel_Click(object? sender, RoutedEventArgs e) => Close(false);
 

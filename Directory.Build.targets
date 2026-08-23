@@ -1,0 +1,9 @@
+<Project>
+  <!-- Avalonia 12 analyzers are built against a newer Roslyn than the pinned .NET 8 SDK. -->
+  <Target Name="RemoveIncompatibleAvaloniaAnalyzers" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="$(NuGetPackageRoot)avalonia/$(AvaloniaMainPackageVersion)/analyzers/dotnet/cs/Avalonia.Analyzers.CSharp.dll" />
+      <Analyzer Remove="$(NuGetPackageRoot)avalonia/$(AvaloniaMainPackageVersion)/analyzers/dotnet/cs/Avalonia.Generators.dll" />
+    </ItemGroup>
+  </Target>
+</Project>

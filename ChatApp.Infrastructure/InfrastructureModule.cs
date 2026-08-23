@@ -18,6 +18,7 @@ public static class InfrastructureModule
         services.AddSingleton<IVectorStore, SqliteVectorStore>();
         services.AddSingleton<IRoleService, RoleService>();
         services.AddSingleton<IChatHistoryService, ChatHistoryService>();
+        services.AddSingleton<ISceneLifecycleService, SceneLifecycleService>();
         services.AddSingleton<IConfigurationService, ConfigurationService>();
         services.AddSingleton<IUiSettingsService, UiSettingsService>();
 
@@ -43,8 +44,10 @@ public static class InfrastructureModule
         await MigrateSharedMemoryAsync(db, ct);
         // 图片知识项、独立消息附件与历史快照。
         await MigrateKnowledgeImagesAsync(db, ct);
-        // 会话置顶 + 知识引用溯源列。
+        // 会话置顶 + 知识引用溯源 + 参考回复选项列。
         await MigrateConversationExtrasAsync(db, ct);
+        // 自动多角色场景：可恢复的临时群聊、参与者状态与合并后的说话者快照。
+        await MigrateSceneSessionsAsync(db, ct);
         // 计划 3：消息/会话查询索引（幂等）。
         await MigratePlan3IndexesAsync(db, ct);
 
@@ -406,6 +409,12 @@ public static class InfrastructureModule
                     "ALTER TABLE \"Messages\" ADD COLUMN \"CitedDocumentIds\" TEXT NOT NULL DEFAULT '';", conn);
                 await addCitations.ExecuteNonQueryAsync(ct);
             }
+            if (messageColumns.Count > 0 && !messageColumns.ContainsKey("SuggestedReplies"))
+            {
+                using var addSuggestions = new SqliteCommand(
+                    "ALTER TABLE \"Messages\" ADD COLUMN \"SuggestedReplies\" TEXT NOT NULL DEFAULT '';", conn);
+                await addSuggestions.ExecuteNonQueryAsync(ct);
+            }
         }
         finally
         {
@@ -431,6 +440,85 @@ public static class InfrastructureModule
                 "CREATE INDEX IF NOT EXISTS \"IX_Conversations_IsPinned_UpdatedAt\" " +
                 "ON \"Conversations\" (\"IsPinned\", \"UpdatedAt\");", conn);
             await conversationIndex.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            await conn.CloseAsync();
+        }
+    }
+
+    internal static async Task MigrateSceneSessionsAsync(AppDbContext db, CancellationToken ct)
+    {
+        var conn = db.Database.GetDbConnection() as SqliteConnection;
+        if (conn is null) return;
+
+        await conn.OpenAsync(ct);
+        try
+        {
+            static async Task AddColumnAsync(SqliteConnection connection, string table, string column,
+                string declaration, CancellationToken token)
+            {
+                var columns = await ReadColumnsAsync(connection, table, token);
+                if (columns.Count == 0 || columns.ContainsKey(column)) return;
+                using var command = new SqliteCommand(
+                    $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {declaration};", connection);
+                await command.ExecuteNonQueryAsync(token);
+            }
+
+            await AddColumnAsync(conn, "Roles", "IsHiddenSceneRole", "INTEGER NOT NULL DEFAULT 0", ct);
+            await AddColumnAsync(conn, "Roles", "SceneSourceDocumentIds", "TEXT NOT NULL DEFAULT ''", ct);
+            await AddColumnAsync(conn, "Conversations", "Origin", "INTEGER NOT NULL DEFAULT 0", ct);
+            await AddColumnAsync(conn, "Conversations", "ParentConversationId", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "Conversations", "SceneSessionId", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "Conversations", "SceneSourceMessageIdThrough", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "Conversations", "SceneLocation", "TEXT NOT NULL DEFAULT ''", ct);
+            await AddColumnAsync(conn, "Messages", "SpeakerNameSnapshot", "TEXT NOT NULL DEFAULT ''", ct);
+            await AddColumnAsync(conn, "Messages", "SpeakerAvatarSnapshot", "TEXT NOT NULL DEFAULT ''", ct);
+            await AddColumnAsync(conn, "Messages", "SceneSessionId", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "ConversationMembers", "Presence", "INTEGER NOT NULL DEFAULT 0", ct);
+            await AddColumnAsync(conn, "ConversationMembers", "EntrySource", "INTEGER NOT NULL DEFAULT 0", ct);
+
+            using (var table = new SqliteCommand(
+                "CREATE TABLE IF NOT EXISTS \"SceneSessions\" (" +
+                "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_SceneSessions\" PRIMARY KEY AUTOINCREMENT," +
+                "\"ParentConversationId\" INTEGER NOT NULL," +
+                "\"TransientConversationId\" INTEGER NULL," +
+                "\"MainRoleId\" INTEGER NOT NULL," +
+                "\"Status\" INTEGER NOT NULL DEFAULT 0," +
+                "\"Location\" TEXT NOT NULL DEFAULT ''," +
+                "\"DisplayTime\" TEXT NOT NULL DEFAULT ''," +
+                "\"Summary\" TEXT NOT NULL DEFAULT ''," +
+                "\"ClosureReason\" TEXT NOT NULL DEFAULT ''," +
+                "\"SourceMessageIdThrough\" INTEGER NOT NULL DEFAULT 0," +
+                "\"StartedAt\" TEXT NOT NULL," +
+                "\"EndedAt\" TEXT NULL);", conn))
+                await table.ExecuteNonQueryAsync(ct);
+
+            using (var participantTable = new SqliteCommand(
+                "CREATE TABLE IF NOT EXISTS \"SceneSessionParticipants\" (" +
+                "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_SceneSessionParticipants\" PRIMARY KEY AUTOINCREMENT," +
+                "\"SceneSessionId\" INTEGER NOT NULL," +
+                "\"RoleId\" INTEGER NOT NULL," +
+                "\"EntrySource\" INTEGER NOT NULL DEFAULT 0," +
+                "\"JoinedAt\" TEXT NOT NULL," +
+                "\"LeftAt\" TEXT NULL);", conn))
+                await participantTable.ExecuteNonQueryAsync(ct);
+
+            var indexes = new[]
+            {
+                "CREATE INDEX IF NOT EXISTS \"IX_SceneSessions_ParentConversationId\" ON \"SceneSessions\" (\"ParentConversationId\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_SceneSessions_TransientConversationId\" ON \"SceneSessions\" (\"TransientConversationId\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_Conversations_ParentConversationId\" ON \"Conversations\" (\"ParentConversationId\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_Conversations_SceneSessionId\" ON \"Conversations\" (\"SceneSessionId\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_Messages_SceneSessionId\" ON \"Messages\" (\"SceneSessionId\");"
+                ,"CREATE INDEX IF NOT EXISTS \"IX_SceneSessionParticipants_SceneSessionId\" ON \"SceneSessionParticipants\" (\"SceneSessionId\");"
+                ,"CREATE UNIQUE INDEX IF NOT EXISTS \"IX_SceneSessionParticipants_SceneSessionId_RoleId\" ON \"SceneSessionParticipants\" (\"SceneSessionId\", \"RoleId\");"
+            };
+            foreach (var sql in indexes)
+            {
+                using var index = new SqliteCommand(sql, conn);
+                await index.ExecuteNonQueryAsync(ct);
+            }
         }
         finally
         {

@@ -27,6 +27,19 @@ public class Message
     /// </summary>
     public string CitedDocumentIds { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Newline-separated, model-provided reply directions shown as editable references.
+    /// Empty when the assistant did not ask the user to decide or respond.
+    /// </summary>
+    public string SuggestedReplies { get; set; } = string.Empty;
+
+    /// <summary>Stable speaker metadata used after an automatic scene is merged back into private history.</summary>
+    public string SpeakerNameSnapshot { get; set; } = string.Empty;
+
+    public string SpeakerAvatarSnapshot { get; set; } = string.Empty;
+
+    public int? SceneSessionId { get; set; }
+
     /// <summary>Token/character count for the message (for context-window accounting).</summary>
     public int TokenEstimate { get; set; }
 
@@ -34,8 +47,32 @@ public class Message
 
     public List<MessageAttachment> Attachments { get; set; } = new();
 
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public int? NavigateToConversationId { get; set; }
+
     /// <summary>Parses <see cref="CitedDocumentIds"/> into a distinct, ordered id list.</summary>
     public IReadOnlyList<int> GetCitedDocumentIdList() => MessageCitations.Parse(CitedDocumentIds);
+
+    public IReadOnlyList<string> GetSuggestedReplyList() => MessageSuggestions.Parse(SuggestedReplies);
+}
+
+public static class MessageSuggestions
+{
+    public static IReadOnlyList<string> Parse(string? value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? Array.Empty<string>()
+            : value.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(option => option.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .Take(3)
+                .ToList();
+
+    public static string Format(IEnumerable<string> options) => string.Join(
+        '\n',
+        options.Select(option => option.Trim())
+            .Where(option => option.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .Take(3));
 }
 
 /// <summary>Helpers for the comma-separated citation column on <see cref="Message"/>.</summary>
@@ -101,6 +138,17 @@ public class Conversation
 
     public ConversationType Type { get; set; } = ConversationType.Private;
 
+    /// <summary>Manual conversations are user-owned; only AutoScene conversations may be removed automatically.</summary>
+    public ConversationOrigin Origin { get; set; } = ConversationOrigin.Manual;
+
+    public int? ParentConversationId { get; set; }
+
+    public int? SceneSessionId { get; set; }
+
+    public int? SceneSourceMessageIdThrough { get; set; }
+
+    public string SceneLocation { get; set; } = string.Empty;
+
     public string Title { get; set; } = string.Empty;
 
     /// <summary>Optional custom avatar for group chats; empty uses a member-avatar collage.</summary>
@@ -112,4 +160,10 @@ public class Conversation
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public enum ConversationOrigin
+{
+    Manual = 0,
+    AutoScene = 1
 }

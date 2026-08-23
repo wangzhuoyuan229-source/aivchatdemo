@@ -8,7 +8,7 @@ namespace ChatApp.Tests;
 
 public class ReleaseBaselineTests
 {
-    private const string ExpectedVersion = "1.3.7";
+    private const string ExpectedVersion = "1.4.0";
 
     [Fact]
     public void ProductVersionIsConsistentAcrossReleaseFiles()
@@ -28,7 +28,7 @@ public class ReleaseBaselineTests
             File.ReadAllText(Path.Combine(root, "ChatApp.UI", "MainWindow.xaml")));
         Assert.Contains($"当前版本：**v{ExpectedVersion}**",
             File.ReadAllText(Path.Combine(root, "README.md")));
-        Assert.Contains($"## [{ExpectedVersion}] - 2026-08-22",
+        Assert.Contains($"## [{ExpectedVersion}] - 2026-08-23",
             File.ReadAllText(Path.Combine(root, "CHANGELOG.md")));
     }
 
@@ -100,21 +100,63 @@ public class ReleaseBaselineTests
     }
 
     [Fact]
-    public void ChatInputLetsImeCommitBeforeConvertingInsertedLineBreakToSend()
+    public void InputSubsystemUsesImeAwareControlsWithoutRawKeyUpFallback()
     {
         var root = FindRepositoryRoot();
+        var app = File.ReadAllText(
+            Path.Combine(root, "ChatApp.UI", "App.xaml"));
         var chatView = File.ReadAllText(
             Path.Combine(root, "ChatApp.UI", "Views", "ChatView.xaml"));
         var chatViewCode = File.ReadAllText(
             Path.Combine(root, "ChatApp.UI", "Views", "ChatView.xaml.cs"));
+        var inputDialog = File.ReadAllText(
+            Path.Combine(root, "ChatApp.UI", "Views", "InputDialog.xaml"));
+        var inputDialogCode = File.ReadAllText(
+            Path.Combine(root, "ChatApp.UI", "Views", "InputDialog.xaml.cs"));
+        var imeTextBoxCode = File.ReadAllText(
+            Path.Combine(root, "ChatApp.UI", "Controls", "ImeTextBox.cs"));
 
-        Assert.Contains("KeyDown=\"InputBox_KeyDown\"", chatView);
-        Assert.Contains("InputElement.KeyUpEvent", chatViewCode);
-        Assert.Contains("RoutingStrategies.Bubble", chatViewCode);
-        Assert.Contains("handledEventsToo: true", chatViewCode);
-        Assert.Contains("PreeditText", chatViewCode);
-        Assert.Contains("_deferCurrentEnterToIme", chatViewCode);
-        Assert.Contains("TryRemoveLineBreakBeforeCaret", chatViewCode);
+        Assert.Contains("input:InputMethod.IsInputMethodEnabled", app);
+        Assert.Contains("<controls:ImeTextBox", chatView);
+        Assert.Contains("SubmitOnEnter=\"True\"", chatView);
+        Assert.Contains("SubmitRequested=\"InputBox_SubmitRequested\"", chatView);
+        Assert.Contains("CommandKeyPressed=\"InputBox_CommandKeyPressed\"", chatView);
+        Assert.Contains("<controls:ImeTextBox", inputDialog);
+        Assert.Contains("SubmitRequested=\"InputBox_SubmitRequested\"", inputDialog);
+        Assert.Contains("PART_TextPresenter", imeTextBoxCode);
+        Assert.Contains("PreeditText", imeTextBoxCode);
+        Assert.DoesNotContain("InputElement.KeyUpEvent", chatViewCode);
+        Assert.DoesNotContain("InputBox_KeyDown", chatViewCode);
+        Assert.DoesNotContain("InputBox_KeyDown", inputDialogCode);
+    }
+
+    [Fact]
+    public void AvaloniaVersionIncludesMacOsImeFocusFix()
+    {
+        var root = FindRepositoryRoot();
+        var packages = XDocument.Load(Path.Combine(root, "Directory.Packages.props"));
+        var avaloniaPackages = packages.Descendants("PackageVersion")
+            .Where(element => element.Attribute("Include")?.Value.StartsWith("Avalonia", StringComparison.Ordinal) == true)
+            .ToArray();
+
+        Assert.NotEmpty(avaloniaPackages);
+        Assert.All(avaloniaPackages, element =>
+            Assert.Equal("12.1.1", element.Attribute("Version")?.Value));
+    }
+
+    [Fact]
+    public void SuggestedRepliesArePlainReferenceTextWithoutInputInteraction()
+    {
+        var root = FindRepositoryRoot();
+        var chatView = File.ReadAllText(
+            Path.Combine(root, "ChatApp.UI", "Views", "ChatView.xaml"));
+        var chatViewModel = File.ReadAllText(
+            Path.Combine(root, "ChatApp.UI", "ViewModels", "ChatViewModel.cs"));
+
+        Assert.Contains("Text=\"{Binding SuggestedRepliesText}\"", chatView);
+        Assert.Contains("可参考：", chatViewModel);
+        Assert.DoesNotContain("UseSuggestedReplyCommand", chatView);
+        Assert.DoesNotContain("UseSuggestedReply", chatViewModel);
     }
 
     [Fact]

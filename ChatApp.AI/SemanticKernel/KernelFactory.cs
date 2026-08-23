@@ -79,7 +79,7 @@ public static class KernelFactory
         endpoint.Host.EndsWith("siliconflow.cn", StringComparison.OrdinalIgnoreCase) &&
         string.Equals(
             settings.ChatModel.Trim(),
-            "deepseek-ai/DeepSeek-V4-Flash",
+            AiSettings.DefaultChatModel,
             StringComparison.OrdinalIgnoreCase);
 
 private static HttpClient CreateHttpClient(string baseUrl, TimeSpan? timeout = null) => new()

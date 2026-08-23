@@ -6,6 +6,8 @@ public interface IRoleService
 {
     Task<IReadOnlyList<Role>> GetAllAsync(CancellationToken ct = default);
 
+    Task<IReadOnlyList<Role>> GetAllIncludingHiddenAsync(CancellationToken ct = default);
+
     Task<Role?> GetAsync(int id, CancellationToken ct = default);
 
     Task<Role> CreateAsync(Role role, CancellationToken ct = default);

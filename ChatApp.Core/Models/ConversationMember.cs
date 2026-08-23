@@ -17,4 +17,23 @@ public class ConversationMember
 
     /// <summary>Speaking/turn order inside the group (0-based).</summary>
     public int DisplayOrder { get; set; }
+
+    public SceneParticipantPresence Presence { get; set; } = SceneParticipantPresence.Present;
+
+    public SceneParticipantSource EntrySource { get; set; } = SceneParticipantSource.Manual;
+}
+
+public enum SceneParticipantPresence
+{
+    Present = 0,
+    Left = 1
+}
+
+public enum SceneParticipantSource
+{
+    Manual = 0,
+    MainRole = 1,
+    AiIntroduced = 2,
+    UserIntroduced = 3,
+    KnowledgeSnapshot = 4
 }

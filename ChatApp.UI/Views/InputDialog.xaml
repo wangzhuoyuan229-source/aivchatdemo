@@ -1,6 +1,7 @@
 <Window x:Class="ChatApp.UI.Views.InputDialog"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:ChatApp.UI.Controls"
         Title="输入" Width="380" Height="180"
         WindowStartupLocation="CenterOwner" CanResize="False" ShowInTaskbar="False"
         Background="{StaticResource PanelBrush}">
@@ -15,8 +16,9 @@
 
         <TextBlock Grid.Row="0" Text="{Binding PromptText}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"
                    Foreground="{DynamicResource TextMainBrush}"/>
-        <TextBox Grid.Row="2" x:Name="InputBox" Text="{Binding InputText}"
-                 FontSize="14" KeyDown="InputBox_KeyDown"/>
+        <controls:ImeTextBox Grid.Row="2" x:Name="InputBox" Text="{Binding InputText}"
+                             FontSize="14" SubmitOnEnter="True"
+                             SubmitRequested="InputBox_SubmitRequested"/>
         <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Classes="ghost" Content="取消" Margin="0,0,8,0" Padding="20,6" Click="Cancel_Click"/>
             <Button Classes="primary" Content="确定" Padding="20,6" Click="Ok_Click"/>

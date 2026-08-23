@@ -2,7 +2,7 @@
 
 > .NET 8 + Avalonia 跨平台桌面应用 | Semantic Kernel AI 引擎 | EF Core + SQLite 持久化
 
-当前版本：**v1.3.7** · [更新日志](CHANGELOG.md)
+当前版本：**v1.4.0** · [更新日志](CHANGELOG.md)
 
 ## 项目概述
 
@@ -29,11 +29,11 @@ Responses 兼容服务。多模态 API 只在导入图片和“重新识图”�
 
 ## macOS Release 使用说明
 
-当前正式版为 [v1.3.7](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/tag/v1.3.7)，适用于 Apple Silicon（M1/M2/M3/M4 等 arm64）Mac，要求 macOS 12 或更高版本。安装包已包含 .NET 运行时，普通用户不需要另外安装 .NET SDK。
+当前正式版为 [v1.4.0](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/tag/v1.4.0)，适用于 Apple Silicon（M1/M2/M3/M4 等 arm64）Mac，要求 macOS 12 或更高版本。安装包已包含 .NET 运行时，普通用户不需要另外安装 .NET SDK。
 
 ### 下载与安装
 
-1. 下载 [ChatApp-macOS-arm64.zip](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/download/v1.3.7/ChatApp-macOS-arm64.zip)。
+1. 下载 [ChatApp-macOS-arm64.zip](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/download/v1.4.0/ChatApp-macOS-arm64.zip)。
 2. 双击 ZIP 文件解压，得到 `ChatApp.app`。
 3. 将 `ChatApp.app` 拖入“应用程序（Applications）”文件夹。
 4. 首次启动时，在 Finder 中右键 `ChatApp.app`，选择“打开”，然后在系统提示中再次选择“打开”。后续可正常双击启动。
@@ -54,10 +54,10 @@ open /Applications/ChatApp.app
 shasum -a 256 ~/Downloads/ChatApp-macOS-arm64.zip
 ```
 
-v1.3.7 的 SHA-256：
+v1.4.0 的 SHA-256：
 
 ```text
-aab298e5b57d878bb94fede149a718deb3c1c7f987f69a9a1299179ef0d6da7b
+78e14150bdc1669a3002ab710f3be9f61fbc5ea942e59adfb2e1e5fa3c320fac
 ```
 
 ### 首次配置
@@ -178,8 +178,8 @@ ChatApp.UI ──────────────► ChatApp.AI ────
 | 🤖 **AI 角色管理** | 创建/编辑/删除角色，支持头像、人设、背景、用户所扮演身份、性格、说话风格与示范对话；新建角色在首次 AI 问候前执行由菜单字段填充的固定角色扮演启动指令 |
 | 🧑‍🎨 **知识图片头像** | 新建角色时先查找名称匹配的图片目录/文件（内置图片尚未生成向量时也可使用），再回退语义检索；独立多模态模型定位主要人物面部，本地放大裁剪为 256×256 头像快照，无命中时保留 emoji |
 | 📦 **预设角色库** | 6 个内置角色（林溪、诸葛亮、福尔摩斯、Emma、苏念、李白） |
-| 💬 **1:1 私聊** | 单角色对话，流式输出，支持上下文窗口管理 |
-| 👥 **AI 群聊** | 多角色同台对话，支持混合导演(Hybrid)与轮询(RoundRobin)两种模式；群头像可自定义，未设置时自动使用成员头像拼图；角色库内可独立切换群聊分块，最近群聊支持置顶、重命名和确认删除 |
+| 💬 **1:1 私聊** | 单角色沉浸式对话，叙事视角跟随用户所扮演的角色；剧情回合以多段动作、环境和多句角色发言主动推进到下一节点，短回复及括号中的继续、快进和转场指令会被完整承接；角色提出问题时以纯文本显示模糊回复方向，仅供参考 |
+| 👥 **AI 群聊与自动场景** | 多角色同台对话；私聊中角色实际入镜时自动创建“主角色+时间+地点”的临时群聊，支持动态入退场、定向回应，结束后无损归并回主角色私聊；玩家手动群聊独立保留并受防误删保护 |
 | 📚 **严格知识库 RAG** | 导入 txt/md/pdf 文档，按角色绑定的分组检索；无命中时不编造设定 |
 | 🖼️ **知识图片检索** | 导入 PNG/JPEG/WebP，独立多模态 API 生成中文描述与标签；私聊/群聊按角色检索并按需附带至多 3 张原图快照 |
 | 🧠 **共享长期记忆** | 自动批量抽取并由所有角色共享向量召回；每条记忆标注来源角色，可在统一窗口查看、新增、编辑、删除或清空 |
@@ -202,7 +202,6 @@ ChatApp.UI ──────────────► ChatApp.AI ────
 - 语音输入/输出 (STT/TTS)
 - 好感度系统 (Affinity)
 - @ 点名机制
-- 群聊成员动态增删
 
 ---
 
@@ -274,6 +273,8 @@ ChatApp.Infrastructure/
 | `Roles` | AI 角色 |
 | `Conversations` | 会话（私聊/群聊） |
 | `ConversationMembers` | 群聊成员关系 |
+| `SceneSessions` | 自动多角色场景的父私聊、临时群聊、地点、状态与摘要 |
+| `SceneSessionParticipants` | 自动场景参与者、入镜来源与离场时间 |
 | `Messages` | 聊天消息 |
 | `MessageAttachments` | 历史消息的独立图片快照；删除知识图片后仍可显示 |
 | `MemoryEntries` | 长期记忆元数据 |
@@ -610,4 +611,4 @@ dotnet run --project ChatApp.UI
 
 ---
 
-> 文档更新日期：2026-08-22 | 项目版本：v1.3.7
+> 文档更新日期：2026-08-23 | 项目版本：v1.4.0

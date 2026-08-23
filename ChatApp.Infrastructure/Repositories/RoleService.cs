@@ -25,6 +25,12 @@ public class RoleService : IRoleService
     public async Task<IReadOnlyList<Role>> GetAllAsync(CancellationToken ct = default)
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
+        return await db.Roles.AsNoTracking().Where(r => !r.IsHiddenSceneRole).OrderBy(r => r.Id).ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<Role>> GetAllIncludingHiddenAsync(CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
         return await db.Roles.AsNoTracking().OrderBy(r => r.Id).ToListAsync(ct);
     }
 

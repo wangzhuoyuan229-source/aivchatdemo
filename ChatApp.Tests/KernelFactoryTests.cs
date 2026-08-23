@@ -145,4 +145,17 @@ public class KernelFactoryTests
         Assert.Equal("deepseek-v4-flash", settings.ChatModel);
         Assert.Empty(settings.EmbeddingModel);
     }
+
+    [Fact]
+    public void InvalidSiliconFlowDsv4FlashAliasMigratesToSupportedModelId()
+    {
+        var settings = new AiSettings
+        {
+            ApiBaseUrl = "https://api.siliconflow.cn/v1",
+            ChatModel = "dsv4flash"
+        };
+
+        Assert.True(settings.MigrateToRemoteApiOnly());
+        Assert.Equal("deepseek-ai/DeepSeek-V4-Flash", settings.ChatModel);
+    }
 }

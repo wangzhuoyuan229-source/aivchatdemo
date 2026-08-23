@@ -70,6 +70,28 @@ public class ChatExportServiceTests
     }
 
     [Fact]
+    public void MergedSceneMessageExportsItsSpeakerSnapshot()
+    {
+        var messages = new List<Message>
+        {
+            new()
+            {
+                RoleId = 9,
+                Author = MessageAuthor.Assistant,
+                Content = "文件已经送到。",
+                SpeakerNameSnapshot = "阿米娅",
+                SceneSessionId = 3
+            }
+        };
+
+        var markdown = ChatExportService.ToMarkdown("凯尔希私聊", messages, _ => "凯尔希");
+        var json = ChatExportService.ToJson("凯尔希私聊", messages, _ => "凯尔希");
+
+        Assert.Contains("**阿米娅**", markdown);
+        Assert.Contains("\"role\": \"阿米娅\"", json);
+    }
+
+    [Fact]
     public void CitedDocumentIdListDeduplicatesAndIgnoresInvalidParts()
     {
         var message = new Message { CitedDocumentIds = " 5, 9 ,5,x,0,-1,11 " };

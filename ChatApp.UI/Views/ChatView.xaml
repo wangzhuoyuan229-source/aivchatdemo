@@ -188,8 +188,13 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <Border Grid.Row="0" Background="{DynamicResource AccentSoftBrush}" CornerRadius="6"
+                <TextBlock Grid.Row="0" Text="{Binding SuggestedRepliesText}" TextWrapping="Wrap"
+                           FontSize="11" Margin="2,0,2,8"
+                           Foreground="{DynamicResource TextSubBrush}"
+                           IsVisible="{Binding HasSuggestedReplies, Converter={StaticResource Bool2Vis}}"/>
+                <Border Grid.Row="1" Background="{DynamicResource AccentSoftBrush}" CornerRadius="6"
                         Padding="8,4" Margin="0,0,0,6"
                         IsVisible="{Binding IsEditingMessage, Converter={StaticResource Bool2Vis}}">
                     <StackPanel Orientation="Horizontal">
@@ -199,20 +204,23 @@
                                 Command="{Binding CancelEditMessageCommand}"/>
                     </StackPanel>
                 </Border>
-                <Grid Grid.Row="1">
+                <Grid Grid.Row="2">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <Border Grid.Column="0" CornerRadius="16" BoxShadow="{DynamicResource InputShadow}">
-                        <TextBox x:Name="InputBox" Text="{Binding InputText}"
-                                 AcceptsReturn="True" TextWrapping="Wrap" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                 Watermark="输入消息，回车发送 · Shift+回车换行（@提及成员）"
-                                 MaxHeight="140" MinHeight="54" FontSize="14" Padding="15,11"
-                                 Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource ControlBorderBrush}"
-                                 BorderThickness="1" CornerRadius="16"
-                                 KeyDown="InputBox_KeyDown" TextChanged="InputBox_TextChanged"/>
+                        <controls:ImeTextBox x:Name="InputBox" Text="{Binding InputText}"
+                                             AcceptsReturn="True" SubmitOnEnter="True"
+                                             TextWrapping="Wrap" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                             PlaceholderText="输入消息，回车发送 · Shift+回车换行（@提及成员）"
+                                             MaxHeight="140" MinHeight="54" FontSize="14" Padding="15,11"
+                                             Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource ControlBorderBrush}"
+                                             BorderThickness="1" CornerRadius="16"
+                                             CommandKeyPressed="InputBox_CommandKeyPressed"
+                                             SubmitRequested="InputBox_SubmitRequested"
+                                             TextChanged="InputBox_TextChanged"/>
                     </Border>
                     <Popup IsOpen="{Binding IsMentionPopupOpen}" PlacementTarget="{Binding #InputBox}" Placement="TopEdgeAlignedLeft" VerticalOffset="-6" IsLightDismissEnabled="True" WindowManagerAddShadowHint="True">
                         <Border Background="{DynamicResource PanelBrush}" BorderBrush="{StaticResource DividerBrush}" BorderThickness="1" CornerRadius="6" MaxHeight="180" Width="260" BoxShadow="0 4 12 0 #20000000">

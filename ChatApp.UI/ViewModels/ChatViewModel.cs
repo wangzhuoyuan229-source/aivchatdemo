@@ -41,6 +41,8 @@ public partial class ChatViewModel : ViewModelBase
     [ObservableProperty] private bool _isEditingMessage;
     [ObservableProperty] private bool _isLoadingEarlier;
     [ObservableProperty] private bool _hasMoreMessages;
+    [ObservableProperty] private bool _hasSuggestedReplies;
+    [ObservableProperty] private string _suggestedRepliesText = string.Empty;
     private int _editingMessageId;
 
     // ----- @ mention (group) -----
@@ -116,6 +118,8 @@ public partial class ChatViewModel : ViewModelBase
         var page = await _history.GetMessagesAsync(conversationId, MessagePageSize, beforeId: null);
         foreach (var m in page) Messages.Add(await ToBubbleAsync(m));
         HasMoreMessages = page.Count == MessagePageSize;
+        var last = page.LastOrDefault();
+        SetSuggestedReplies(last?.Author == MessageAuthor.Assistant ? last : null);
     }
 
     /// <summary>Prepends the page of messages older than the current oldest bubble (3.5 pagination).</summary>
@@ -183,6 +187,7 @@ public partial class ChatViewModel : ViewModelBase
         _groupMembers.Clear();
         _activeBubbles.Clear();
         Messages.Clear();
+        SetSuggestedReplies(null);
         Title = "对话";
         ConversationAvatar = "🤖";
         ConversationSubtitle = string.Empty;
@@ -225,11 +230,13 @@ public partial class ChatViewModel : ViewModelBase
         ConversationAvatar = role.Avatar;
         ConversationSubtitle = role.Description;
         Messages.Clear();
+        SetSuggestedReplies(null);
 
         try
         {
             var greeting = await _chat.GreetAsync(conv.Id);
             Messages.Add(await ToBubbleAsync(greeting));
+            SetSuggestedReplies(greeting);
         }
         catch (Exception ex)
         {
@@ -246,6 +253,7 @@ public partial class ChatViewModel : ViewModelBase
         var text = InputText.Trim();
         if (string.IsNullOrEmpty(text)) return;
         InputText = string.Empty;
+        SetSuggestedReplies(null);
         SendCommand.NotifyCanExecuteChanged();
 
         // Edit-and-resend: truncate everything from the edited user message, then re-send.
@@ -290,10 +298,16 @@ public partial class ChatViewModel : ViewModelBase
         try
         {
             var final = await _chat.SendAsync(Conversation.Id, text, progress, _cts.Token);
+            if (final.NavigateToConversationId is int sceneConversationId)
+            {
+                await _navigation.OpenConversationAsync(sceneConversationId);
+                return;
+            }
             assistantBubble.Id = final.Id;
             assistantBubble.Content = final.Content;
             assistantBubble.SetAttachments(final.Attachments);
             await SetCitationsAsync(assistantBubble, final);
+            SetSuggestedReplies(final);
         }
         catch (OperationCanceledException)
         {
@@ -328,7 +342,9 @@ public partial class ChatViewModel : ViewModelBase
 
         try
         {
-            await _groupChat.SendAsync(Conversation!.Id, text, progress, _cts.Token, mentionedRoleIds);
+            var result = await _groupChat.SendAsync(Conversation!.Id, text, progress, _cts.Token, mentionedRoleIds);
+            if (result.NavigateToConversationId is int targetConversationId)
+                await _navigation.OpenConversationAsync(targetConversationId);
         }
         catch (OperationCanceledException)
         {
@@ -364,6 +380,7 @@ public partial class ChatViewModel : ViewModelBase
         switch (ev)
         {
             case SpeakerStarted started:
+                SetSuggestedReplies(null);
                 if (_groupMembers.TryGetValue(started.RoleId, out var r))
                 {
                     var bubble = new ChatBubbleViewModel
@@ -392,6 +409,7 @@ public partial class ChatViewModel : ViewModelBase
                     fb.Content = finished.FinalMessage.Content;
                     fb.SetAttachments(finished.FinalMessage.Attachments);
                     _ = SetCitationsAsync(fb, finished.FinalMessage);
+                    SetSuggestedReplies(finished.FinalMessage);
                     fb.IsStreaming = false;
                     _activeBubbles.Remove(finished.RoleId);
                 }
@@ -506,6 +524,7 @@ public partial class ChatViewModel : ViewModelBase
     private async Task RegenerateAsync()
     {
         if (Conversation is null || IsGroupMode || IsSending) return;
+        SetSuggestedReplies(null);
         IsSending = true;
         StatusText = "正在重新生成...";
         _cts = new CancellationTokenSource();
@@ -534,6 +553,7 @@ public partial class ChatViewModel : ViewModelBase
             streamingBubble.Content = final.Content;
             streamingBubble.SetAttachments(final.Attachments);
             await SetCitationsAsync(streamingBubble, final);
+            SetSuggestedReplies(final);
         }
         catch (OperationCanceledException)
         {
@@ -570,6 +590,15 @@ public partial class ChatViewModel : ViewModelBase
     {
         IsEditingMessage = false;
         InputText = string.Empty;
+    }
+
+    private void SetSuggestedReplies(Message? message)
+    {
+        var options = message?.GetSuggestedReplyList() ?? Array.Empty<string>();
+        SuggestedRepliesText = options.Count == 0
+            ? string.Empty
+            : "可参考：" + string.Join(" · ", options);
+        HasSuggestedReplies = SuggestedRepliesText.Length > 0;
     }
 
     [RelayCommand]
@@ -737,13 +766,16 @@ public partial class ChatViewModel : ViewModelBase
         else
         {
             var role = Role;
+            var speakerName = string.IsNullOrWhiteSpace(m.SpeakerNameSnapshot) ? role?.Name ?? "AI" : m.SpeakerNameSnapshot;
+            var speakerAvatar = string.IsNullOrWhiteSpace(m.SpeakerAvatarSnapshot) ? role?.Avatar ?? "🤖" : m.SpeakerAvatarSnapshot;
             bubble = new ChatBubbleViewModel
             {
                 Id = m.Id,
                 Author = m.Author,
                 Content = m.Content,
-                Avatar = m.Author == MessageAuthor.User ? UserAvatar : (role?.Avatar ?? "🤖"),
-                RoleName = m.Author == MessageAuthor.User ? "我" : (role?.Name ?? "AI"),
+                Avatar = m.Author == MessageAuthor.User ? UserAvatar : speakerAvatar,
+                RoleName = m.Author == MessageAuthor.User ? "我" : speakerName,
+                IsGroupBubble = m.Author == MessageAuthor.Assistant && m.SceneSessionId.HasValue,
                 CreatedAt = m.CreatedAt,
                 IsStreaming = false
             };

@@ -20,7 +20,9 @@ public static class ChatExportService
         {
             var who = m.Author == MessageAuthor.User
                 ? "我"
-                : roleNameResolver(m.RoleId);
+                : string.IsNullOrWhiteSpace(m.SpeakerNameSnapshot)
+                    ? roleNameResolver(m.RoleId)
+                    : m.SpeakerNameSnapshot;
             sb.Append("**").Append(who).Append("** · ")
               .AppendLine(m.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
             sb.AppendLine(m.Content);
@@ -49,7 +51,8 @@ public static class ChatExportService
             {
                 id = m.Id,
                 author = m.Author.ToString(),
-                role = m.Author == MessageAuthor.User ? "我" : roleNameResolver(m.RoleId),
+                role = m.Author == MessageAuthor.User ? "我" :
+                    string.IsNullOrWhiteSpace(m.SpeakerNameSnapshot) ? roleNameResolver(m.RoleId) : m.SpeakerNameSnapshot,
                 content = m.Content,
                 createdAt = m.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
                 citedDocumentIds = m.GetCitedDocumentIdList(),

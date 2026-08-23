@@ -159,6 +159,34 @@ public class Plan3PersistenceTests
     }
 
     [Fact]
+    public async Task InvalidSiliconFlowDsv4FlashAliasIsCorrectedWhenSettingsLoad()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var factory = new TestDbContextFactory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Settings.Add(new Setting
+                {
+                    Key = "ai",
+                    Value = "{\"apiBaseUrl\":\"https://api.siliconflow.cn/v1\",\"chatModel\":\"dsv4flash\",\"useUnifiedApi\":true}"
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var settings = await new ConfigurationService(factory).LoadAsync();
+
+            Assert.Equal(AiSettings.DefaultChatModel, settings.ChatModel);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
     public async Task Plan3IndexesExistOnFreshDatabases()
     {
         var path = NewDatabasePath();

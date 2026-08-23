@@ -10,10 +10,11 @@ namespace ChatApp.Core.Services;
 public interface IGroupChatService
 {
     /// <summary>Returns all assistant messages produced this turn.</summary>
-    Task<IReadOnlyList<Message>> SendAsync(
+    Task<GroupChatTurnResult> SendAsync(
         int conversationId,
         string userText,
         IProgress<GroupChatEvent>? progress = null,
         CancellationToken ct = default,
-        IReadOnlyList<int>? mentionedRoleIds = null);
+        IReadOnlyList<int>? mentionedRoleIds = null,
+        bool persistUserMessage = true);
 }

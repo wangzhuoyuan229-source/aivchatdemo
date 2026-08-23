@@ -89,7 +89,7 @@ public class ChatHistoryService : IChatHistoryService
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
         return await db.ConversationMembers.AsNoTracking()
-            .Where(m => m.ConversationId == conversationId)
+            .Where(m => m.ConversationId == conversationId && m.Presence == SceneParticipantPresence.Present)
             .OrderBy(m => m.DisplayOrder)
             .ToListAsync(ct);
     }
@@ -103,9 +103,13 @@ public class ChatHistoryService : IChatHistoryService
     public async Task<IReadOnlyList<Message>> GetMessagesAsync(int conversationId, int limit = 1000, CancellationToken ct = default, int? beforeId = null)
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
+        var conversation = await db.Conversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == conversationId, ct);
         var q = db.Messages.AsNoTracking()
             .Include(m => m.Attachments)
-            .Where(m => m.ConversationId == conversationId);
+            .Where(m => m.ConversationId == conversationId ||
+                (conversation != null && conversation.Origin == ConversationOrigin.AutoScene &&
+                 conversation.ParentConversationId != null && conversation.SceneSourceMessageIdThrough != null &&
+                 m.ConversationId == conversation.ParentConversationId && m.Id <= conversation.SceneSourceMessageIdThrough));
         if (beforeId.HasValue)
             q = q.Where(m => m.Id < beforeId.Value);
         var recent = await q

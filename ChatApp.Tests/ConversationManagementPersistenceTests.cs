@@ -200,7 +200,7 @@ public class ConversationManagementPersistenceTests
     }
 
     [Fact]
-    public async Task CitationColumnRoundTripsThroughTheDatabase()
+    public async Task AssistantMetadataRoundTripsThroughTheDatabase()
     {
         var path = NewDatabasePath();
         try
@@ -220,13 +220,15 @@ public class ConversationManagementPersistenceTests
                 RoleId = 1,
                 Author = MessageAuthor.Assistant,
                 Content = "grounded reply",
-                CitedDocumentIds = "3,7"
+                CitedDocumentIds = "3,7",
+                SuggestedReplies = "先检查\n问清楚"
             });
 
             var reloaded = await history.GetMessagesAsync(conv.Id);
 
             Assert.Equal("3,7", reloaded[0].CitedDocumentIds);
             Assert.Equal(new[] { 3, 7 }, reloaded[0].GetCitedDocumentIdList());
+            Assert.Equal(new[] { "先检查", "问清楚" }, reloaded[0].GetSuggestedReplyList());
         }
         finally
         {
@@ -273,9 +275,12 @@ public class ConversationManagementPersistenceTests
                 "SELECT count(*) FROM pragma_table_info('Conversations') WHERE name='Avatar';", verify);
             await using var checkMsg = new SqliteCommand(
                 "SELECT count(*) FROM pragma_table_info('Messages') WHERE name='CitedDocumentIds';", verify);
+            await using var checkSuggestions = new SqliteCommand(
+                "SELECT count(*) FROM pragma_table_info('Messages') WHERE name='SuggestedReplies';", verify);
             Assert.Equal(1L, (long)(await checkConv.ExecuteScalarAsync())!);
             Assert.Equal(1L, (long)(await checkAvatar.ExecuteScalarAsync())!);
             Assert.Equal(1L, (long)(await checkMsg.ExecuteScalarAsync())!);
+            Assert.Equal(1L, (long)(await checkSuggestions.ExecuteScalarAsync())!);
         }
         finally
         {
