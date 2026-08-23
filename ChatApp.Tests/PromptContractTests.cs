@@ -80,6 +80,32 @@ public class PromptContractTests
     }
 
     [Fact]
+    public void ReplyPromptRequiresLongTermMemoryAndCurrentRolePendingContext()
+    {
+        var prompt = ChatOrchestrator.BuildSystemPrompt(
+            new Role { Name = "阿米娅" },
+            [
+                new VectorSearchHit
+                {
+                    Record = new VectorRecord
+                    {
+                        Content = "博士答应参加早会。",
+                        Metadata = new Dictionary<string, string> { ["sourceRoleName"] = "凯尔希" }
+                    }
+                }
+            ],
+            KnowledgeRetrievalResult.Disabled(),
+            unsummarizedContext: "[用户] 我已经来到会议室。\n[阿米娅] 任务地图还在整理。 ");
+
+        Assert.Contains("每次回复前必须综合共享长期记忆与本角色尚未总结的对话上下文", prompt);
+        Assert.Contains("[共享长期记忆——仅用于关系连贯性，不是设定依据]", prompt);
+        Assert.Contains("博士答应参加早会。", prompt);
+        Assert.Contains("[本角色尚未总结的对话上下文——必须在本次回复中承接]", prompt);
+        Assert.Contains("我已经来到会议室", prompt);
+        Assert.Contains("任务地图还在整理", prompt);
+    }
+
+    [Fact]
     public void AppPolicyAlwaysPrecedesCustomRolePromptAndStyleExamples()
     {
         var role = new Role

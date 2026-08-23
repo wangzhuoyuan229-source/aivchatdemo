@@ -57,6 +57,9 @@ public partial class ChatViewModel : ViewModelBase
     public ObservableCollection<ChatBubbleViewModel> Messages { get; } = new();
     public ObservableCollection<string> GroupMemberAvatars { get; } = new();
 
+    /// <summary>Raised after a completed AI reply has reached its final rendered size.</summary>
+    public event EventHandler? ScrollToLatestRequested;
+
     public string PinText => Conversation is { IsPinned: true } ? "📌 已置顶" : "📌 置顶";
 
     public bool CanSend => !IsSending && !string.IsNullOrWhiteSpace(InputText) && Conversation is not null;
@@ -244,6 +247,7 @@ public partial class ChatViewModel : ViewModelBase
             Messages.Add(new ChatBubbleViewModel { Author = MessageAuthor.Assistant, Content = $"（无法生成问候语：{SafeError(ex)}）", Avatar = role.Avatar, RoleName = role.Name });
         }
         UpdateMessageOperationFlags();
+        RequestScrollToLatest();
     }
 
     [RelayCommand(CanExecute = nameof(CanSend))]
@@ -326,6 +330,7 @@ public partial class ChatViewModel : ViewModelBase
             _cts?.Dispose();
             _cts = null;
             UpdateMessageOperationFlags();
+            RequestScrollToLatest();
         }
     }
 
@@ -412,6 +417,7 @@ public partial class ChatViewModel : ViewModelBase
                     SetSuggestedReplies(finished.FinalMessage);
                     fb.IsStreaming = false;
                     _activeBubbles.Remove(finished.RoleId);
+                    RequestScrollToLatest();
                 }
                 break;
 
@@ -573,8 +579,11 @@ public partial class ChatViewModel : ViewModelBase
             _cts?.Dispose();
             _cts = null;
             UpdateMessageOperationFlags();
+            RequestScrollToLatest();
         }
     }
+
+    private void RequestScrollToLatest() => ScrollToLatestRequested?.Invoke(this, EventArgs.Empty);
 
     [RelayCommand]
     private void StartEditMessage(ChatBubbleViewModel bubble)

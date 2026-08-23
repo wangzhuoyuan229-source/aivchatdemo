@@ -11,6 +11,7 @@ namespace ChatApp.UI.Views;
 public partial class ChatView : UserControl
 {
     private INotifyCollectionChanged? _currentSource;
+    private ChatViewModel? _currentViewModel;
 
     public ChatView()
     {
@@ -30,14 +31,25 @@ public partial class ChatView : UserControl
     {
         if (_currentSource is not null)
             _currentSource.CollectionChanged -= OnMessagesChanged;
+        if (_currentViewModel is not null)
+            _currentViewModel.ScrollToLatestRequested -= OnScrollToLatestRequested;
         if (DataContext is ChatViewModel vm)
         {
+            _currentViewModel = vm;
             _currentSource = vm.Messages;
             _currentSource.CollectionChanged += OnMessagesChanged;
+            _currentViewModel.ScrollToLatestRequested += OnScrollToLatestRequested;
+        }
+        else
+        {
+            _currentViewModel = null;
+            _currentSource = null;
         }
     }
 
     private void OnMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e) => ScrollToBottom();
+
+    private void OnScrollToLatestRequested(object? sender, EventArgs e) => ScrollToBottom();
 
     private void ScrollToBottom() => Dispatcher.UIThread.Post(() =>
         this.FindControl<ScrollViewer>("MessagesScroll")?.ScrollToEnd(), DispatcherPriority.Background);

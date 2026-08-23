@@ -1,8 +1,12 @@
 using ChatApp.AI.SemanticKernel;
 using ChatApp.Core.Models;
+using ChatApp.Core.Services;
+using ChatApp.Core.Settings;
 using ChatApp.Infrastructure.Data;
 using ChatApp.Infrastructure.Repositories;
+using ChatApp.Infrastructure.VectorStore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
 
@@ -19,13 +23,7 @@ public sealed class LiveSceneApiTests
     public async Task ConfiguredModelHandlesSceneRoutingAndLongFormRoleplay()
     {
         if (Environment.GetEnvironmentVariable("CHATAPP_RUN_LIVE_SCENE_TEST") != "1") return;
-        var settingsPath = Environment.GetEnvironmentVariable("CHATAPP_LIVE_SETTINGS_DB");
-        Assert.True(!string.IsNullOrWhiteSpace(settingsPath) && File.Exists(settingsPath), "未提供只读设置库路径。");
-
-        var configuration = new ConfigurationService(new ReadOnlyFactory(settingsPath));
-        var settings = await configuration.LoadAsync();
-        Assert.False(string.IsNullOrWhiteSpace(settings.ApiKey), "本机设置未配置聊天 API Key。");
-        Assert.False(string.IsNullOrWhiteSpace(settings.ChatModel), "本机设置未配置聊天模型。");
+        var settings = await LoadLiveSettingsAsync();
 
         var kernel = KernelFactory.Build(settings);
         var chat = kernel.GetRequiredService<IChatCompletionService>();
@@ -55,6 +53,188 @@ public sealed class LiveSceneApiTests
         Assert.True(content.Length >= 120, "真实模型回复过短，未达到多角色场景的最低验证长度。");
         Assert.Contains("凯尔希", content);
         Assert.Contains("阿米娅", content);
+    }
+
+    [Fact]
+    public async Task ConfiguredModelCreatesAndRetiresGroundedTemporaryRoleInIsolatedDatabase()
+    {
+        if (Environment.GetEnvironmentVariable("CHATAPP_RUN_LIVE_SCENE_TEST") != "1") return;
+        var settings = await LoadLiveSettingsAsync();
+        Assert.False(string.IsNullOrWhiteSpace(settings.ResolveEmbeddingApiKey()), "本机设置未配置 Embedding API Key。");
+        Assert.False(string.IsNullOrWhiteSpace(settings.EmbeddingModel), "本机设置未配置 Embedding 模型。");
+        settings.EnableKnowledgeBase = true;
+        settings.EnableLongTermMemory = false;
+        settings.KnowledgeTopK = 12;
+        settings.KnowledgeMinScore = 0;
+        settings.KnowledgeContextCharBudget = 8000;
+        settings.GroupChat.MaxSpeakersPerTurn = 1;
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"chatapp-live-scene-{Guid.NewGuid():N}");
+        var databasePath = Path.Combine(tempRoot, "scene.db");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var factory = new WritableFactory(databasePath);
+            await using (var db = await factory.CreateDbContextAsync())
+                await db.Database.EnsureCreatedAsync();
+
+            var configuration = new FixedConfigurationService(settings);
+            var vectors = new SqliteVectorStore(
+                NullLogger<SqliteVectorStore>.Instance,
+                $"Data Source={databasePath};Pooling=False");
+            var embedding = new OpenAIEmbeddingService(
+                configuration,
+                NullLogger<OpenAIEmbeddingService>.Instance);
+            var knowledge = new KnowledgeService(
+                factory,
+                embedding,
+                vectors,
+                NullLogger<KnowledgeService>.Instance);
+            var roles = new RoleService(factory, NullLogger<RoleService>.Instance, vectors);
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var lifecycle = new SceneLifecycleService(factory, vectors, NullLogger<SceneLifecycleService>.Instance);
+            var director = new SceneDirectorService(
+                configuration,
+                history,
+                roles,
+                knowledge,
+                NullLogger<SceneDirectorService>.Instance);
+
+            var mainRole = await roles.CreateAsync(new Role
+            {
+                Name = "凯尔希",
+                UserPersona = "博士",
+                Description = "罗德岛医疗项目负责人",
+                PromptTemplateVersion = Role.CurrentPromptTemplateVersion
+            });
+            var group = await knowledge.CreateGroupAsync("隔离测试知识");
+            await roles.SetKnowledgeGroupIdsAsync(mainRole.Id, [group.Id]);
+            var knowledgePath = Path.Combine(tempRoot, "阿米娅角色资料.txt");
+            await File.WriteAllTextAsync(knowledgePath,
+                "阿米娅是罗德岛行动会议的负责人。她会提前抵达会议室，整理任务地图、巡逻路线和行动文件，并向博士汇报早会安排。\n" +
+                "当博士出门参加早会时，阿米娅应当已经在会议室准备资料并自然开始会议。");
+            await knowledge.ImportAsync(knowledgePath, groupId: group.Id);
+
+            var parent = await history.CreateConversationAsync(mainRole.Id, "凯尔希私聊");
+            await history.AddMessageAsync(new Message
+            {
+                ConversationId = parent.Id,
+                RoleId = mainRole.Id,
+                Author = MessageAuthor.Assistant,
+                Content = "明早需要参加行动会议，负责人会提前准备任务地图。",
+                SpeakerNameSnapshot = mainRole.Name
+            });
+            var triggerText = "（出门开早会）";
+            var trigger = await history.AddMessageAsync(new Message
+            {
+                ConversationId = parent.Id,
+                RoleId = mainRole.Id,
+                Author = MessageAuthor.User,
+                Content = triggerText
+            });
+
+            var decision = await director.AnalyzePrivateAsync(parent, mainRole, triggerText);
+
+            Assert.Equal(SceneAction.Open, decision.Action);
+            var temporaryRole = Assert.Single(
+                await roles.GetAllIncludingHiddenAsync(),
+                role => role.IsHiddenSceneRole);
+            Assert.Equal("阿米娅", temporaryRole.Name);
+            Assert.Contains(temporaryRole.Id, decision.EnteringRoleIds);
+            Assert.Contains(temporaryRole.Id, decision.TargetRoleIds);
+            Assert.Equal(new[] { group.Id }, await roles.GetKnowledgeGroupIdsAsync(temporaryRole.Id));
+
+            var scene = await lifecycle.OpenAsync(new SceneOpenRequest(
+                parent.Id,
+                mainRole.Id,
+                [(temporaryRole.Id, SceneParticipantSource.AiIntroduced)],
+                trigger.Id,
+                decision.Location));
+            var groupChat = new GroupChatOrchestrator(
+                configuration,
+                history,
+                roles,
+                new NoopMemoryService(),
+                knowledge,
+                director,
+                lifecycle,
+                NullLogger<GroupChatOrchestrator>.Instance);
+            var liveTurn = await groupChat.SendAsync(
+                scene.Id,
+                triggerText,
+                mentionedRoleIds: decision.TargetRoleIds,
+                persistUserMessage: false);
+            var liveReply = Assert.Single(liveTurn.Messages);
+            Assert.Equal(temporaryRole.Id, liveReply.RoleId);
+            Assert.Equal("阿米娅", liveReply.SpeakerNameSnapshot);
+            Assert.True(liveReply.Content.Length >= 20, "真实临时角色回复过短。");
+            Assert.DoesNotContain("加入群聊", liveReply.Content);
+            Assert.DoesNotContain("角色登场", liveReply.Content);
+
+            await lifecycle.RemoveParticipantAsync(scene.Id, temporaryRole.Id);
+            Assert.Null(await roles.GetAsync(temporaryRole.Id));
+            Assert.NotNull(await roles.GetAsync(mainRole.Id));
+            await lifecycle.CloseAsync(scene.Id, "阿米娅完成早会准备后离场。", "早会结束");
+            Assert.Null(await history.GetConversationAsync(scene.Id));
+            Assert.NotNull(await roles.GetAsync(mainRole.Id));
+            var mergedReply = Assert.Single(
+                await history.GetMessagesAsync(parent.Id),
+                message => message.Id == liveReply.Id);
+            Assert.Equal("阿米娅", mergedReply.SpeakerNameSnapshot);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static async Task<AiSettings> LoadLiveSettingsAsync()
+    {
+        var settingsPath = Environment.GetEnvironmentVariable("CHATAPP_LIVE_SETTINGS_DB");
+        Assert.True(!string.IsNullOrWhiteSpace(settingsPath) && File.Exists(settingsPath), "未提供只读设置库路径。");
+        var configuration = new ConfigurationService(new ReadOnlyFactory(settingsPath));
+        var settings = await configuration.LoadAsync();
+        Assert.False(string.IsNullOrWhiteSpace(settings.ApiKey), "本机设置未配置聊天 API Key。");
+        Assert.False(string.IsNullOrWhiteSpace(settings.ChatModel), "本机设置未配置聊天模型。");
+        return settings;
+    }
+
+    private sealed class FixedConfigurationService(AiSettings settings) : IConfigurationService
+    {
+        public Task<AiSettings> LoadAsync(CancellationToken ct = default) => Task.FromResult(settings);
+        public Task SaveAsync(AiSettings value, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<bool> IsConfiguredAsync(CancellationToken ct = default) => Task.FromResult(true);
+    }
+
+    private sealed class WritableFactory(string path) : IDbContextFactory<AppDbContext>
+    {
+        public AppDbContext CreateDbContext() => new(
+            new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite($"Data Source={path};Pooling=False")
+                .Options);
+
+        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(CreateDbContext());
+    }
+
+    private sealed class NoopMemoryService : IMemoryService
+    {
+        public Task<MemoryReplyContext> PrepareForReplyAsync(
+            int conversationId,
+            int roleId,
+            string query,
+            CancellationToken ct = default) =>
+            Task.FromResult(new MemoryReplyContext(Array.Empty<VectorSearchHit>(), string.Empty));
+        public Task RememberAsync(int sourceRoleId, int? conversationId, string content, CancellationToken ct = default) =>
+            Task.CompletedTask;
+        public Task ProcessConversationAsync(int conversationId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<IReadOnlyList<VectorSearchHit>> RecallSharedAsync(string query, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<VectorSearchHit>>(Array.Empty<VectorSearchHit>());
+        public Task<IReadOnlyList<MemoryEntry>> ListAllAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<MemoryEntry>>(Array.Empty<MemoryEntry>());
+        public Task UpdateAsync(int memoryId, string content, CancellationToken ct = default) => Task.CompletedTask;
+        public Task ForgetAsync(int memoryId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task ClearAllAsync(CancellationToken ct = default) => Task.CompletedTask;
     }
 
     private sealed class ReadOnlyFactory(string path) : IDbContextFactory<AppDbContext>

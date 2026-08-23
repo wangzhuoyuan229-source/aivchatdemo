@@ -191,18 +191,24 @@ public class GroupChatOrchestrator : IGroupChatService
             ct.ThrowIfCancellationRequested();
 
             // Memory and role-scoped knowledge are independent retrievals.
-            var memoryTask = RecallMemoryBestEffortAsync(role.Id, retrievalQuery, settings, ct);
+            var memoryTask = PrepareMemoryContextBestEffortAsync(
+                conversationId, role.Id, retrievalQuery, ct);
             var knowledgeTask = RetrieveKnowledgeBestEffortAsync(
                 conversationId, role.Id, retrievalQuery, settings, ct);
             await Task.WhenAll(memoryTask, knowledgeTask);
-            var memoryHits = await memoryTask;
+            var memoryContext = await memoryTask;
             var knowledgeResult = await knowledgeTask;
 
             _logger.LogInformation(
                 "Group-chat role {RoleId} knowledge status {Status}; context chunks {Count}, image candidates {ImageCount}.",
                 role.Id, knowledgeResult.Status, knowledgeResult.Hits.Count, knowledgeResult.ImageHits.Count);
 
-            var systemPrompt = ChatOrchestrator.BuildSystemPrompt(role, memoryHits, knowledgeResult, knowledgeResult.ImageHits)
+            var systemPrompt = ChatOrchestrator.BuildSystemPrompt(
+                    role,
+                    memoryContext.LongTermMemories,
+                    knowledgeResult,
+                    knowledgeResult.ImageHits,
+                    memoryContext.UnsummarizedContext)
                 + BuildGroupRules(role, rolesById, settings.GroupChat, conv.Origin == ConversationOrigin.AutoScene);
             var skHistory = new ChatHistory(systemPrompt);
             skHistory.AddUserMessage(transcript + $"\n\n请以 {role.Name} 的身份发言。");
@@ -264,33 +270,27 @@ public class GroupChatOrchestrator : IGroupChatService
         progress?.Report(new TurnFinished());
         if (conv.Origin == ConversationOrigin.AutoScene && sceneDecision?.Action == SceneAction.Close)
         {
-            var summary = string.IsNullOrWhiteSpace(sceneDecision.Summary)
+            var rawSummary = string.IsNullOrWhiteSpace(sceneDecision.Summary)
                 ? BuildSceneSummary(window.Concat(results).ToList(), rolesById)
                 : sceneDecision.Summary;
+            var summary = MemoryService.NormalizeAutomaticMemory(rawSummary);
             var closed = await _sceneLifecycle.CloseAsync(conversationId, summary, sceneDecision.Reason, ct);
             if (settings.EnableLongTermMemory)
-            {
-                // The durable SceneSession summary is already committed. Vector indexing must
-                // not delay the required UI return to private chat.
-                _ = IndexSceneSummaryAsync(conv, closed.ParentConversationId, summary);
-            }
+                await IndexSceneSummaryAsync(conv, closed.ParentConversationId, summary, ct);
             return new GroupChatTurnResult(results, closed.ParentConversationId, SceneClosed: true);
         }
         return new GroupChatTurnResult(results);
     }
 
-    private async Task<IReadOnlyList<VectorSearchHit>> RecallMemoryBestEffortAsync(
+    private async Task<MemoryReplyContext> PrepareMemoryContextBestEffortAsync(
+        int conversationId,
         int roleId,
         string retrievalQuery,
-        AiSettings settings,
         CancellationToken ct)
     {
-        if (!settings.EnableLongTermMemory)
-            return Array.Empty<VectorSearchHit>();
-
         try
         {
-            return await _memory.RecallSharedAsync(retrievalQuery, ct);
+            return await _memory.PrepareForReplyAsync(conversationId, roleId, retrievalQuery, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -298,8 +298,10 @@ public class GroupChatOrchestrator : IGroupChatService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Memory recall failed for role {Id}.", roleId);
-            return Array.Empty<VectorSearchHit>();
+            _logger.LogWarning(ex,
+                "Reply memory preparation failed for role {RoleId}; using regular group transcript.",
+                roleId);
+            return new MemoryReplyContext(Array.Empty<VectorSearchHit>(), string.Empty);
         }
     }
 
@@ -498,6 +500,7 @@ public class GroupChatOrchestrator : IGroupChatService
         if (autoScene)
         {
             sb.Append("这是从主角色私聊自然展开的临时多角色场景。始终把叙事镜头聚焦在用户扮演的角色：根据用户文字、尤其括号内动作，合理补全用户角色可观察到的动作、姿态、反应与处境，但不要替用户决定关键选择、台词、内心结论或不可逆行动。\n");
+            sb.Append("导演新引入的角色应像本来就在执行当前职责一样自然出现：先用其所在位置、手头资料、正在进行的工作或对用户的直接回应承接剧情，不要输出“加入群聊”“角色登场”等系统式说明，也不要停下来介绍功能。\n");
             sb.Append("保持每位角色独立的知识、立场和说话习惯；可互相回应、打断、暂时沉默，不按固定轮次点名报幕。适量加入有功能的环境与动作描写，并让工作节点（文件、会议、检查、医疗等）和吃饭、睡眠、休息等生活节点自然交织。\n");
             sb.Append("一次可说多句话并推进一至两个具体事件。需要用户决定时，以环境变化、可用时间或资源、明确下一步线索来开放式引导；参考选项只通过文末 [[suggested-reply:方向]] 标记提供，不要让选项替用户作决定。\n");
         }
@@ -513,27 +516,34 @@ public class GroupChatOrchestrator : IGroupChatService
 
     internal static string BuildSceneSummary(IReadOnlyList<Message> messages, IReadOnlyDictionary<int, Role> rolesById)
     {
-        var meaningful = messages.Where(m => m.Author != MessageAuthor.System).TakeLast(12).Select(m =>
+        var meaningful = messages.Where(m => m.Author != MessageAuthor.System).TakeLast(2).Select(m =>
         {
             var speaker = m.Author == MessageAuthor.User ? "用户" :
                 rolesById.TryGetValue(m.RoleId, out var role) ? role.Name : m.SpeakerNameSnapshot;
             var content = m.Content.Replace('\n', ' ').Trim();
-            if (content.Length > 80) content = content[..80] + "…";
+            if (content.Length > 18) content = content[..18] + "…";
             return $"{speaker}：{content}";
         });
-        var summary = "场景摘要：" + string.Join("；", meaningful);
-        return summary.Length <= 600 ? summary : summary[..600];
+        return MemoryService.NormalizeAutomaticMemory(string.Join("；", meaningful));
     }
 
-    private async Task IndexSceneSummaryAsync(Conversation scene, int parentConversationId, string summary)
+    private async Task IndexSceneSummaryAsync(
+        Conversation scene,
+        int parentConversationId,
+        string summary,
+        CancellationToken ct)
     {
         try
         {
             var mainRoleId = scene.ParentConversationId is int parentId
-                ? (await _history.GetConversationAsync(parentId, CancellationToken.None))?.RoleId
+                ? (await _history.GetConversationAsync(parentId, ct))?.RoleId
                 : null;
             if (mainRoleId is int sourceRoleId)
-                await _memory.RememberAsync(sourceRoleId, parentConversationId, summary, CancellationToken.None);
+                await _memory.RememberAsync(sourceRoleId, parentConversationId, summary, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

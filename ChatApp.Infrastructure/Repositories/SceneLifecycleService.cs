@@ -2,14 +2,25 @@ using ChatApp.Core.Models;
 using ChatApp.Core.Services;
 using ChatApp.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace ChatApp.Infrastructure.Repositories;
 
 public sealed class SceneLifecycleService : ISceneLifecycleService
 {
     private readonly IDbContextFactory<AppDbContext> _factory;
+    private readonly IVectorStore? _vectors;
+    private readonly ILogger<SceneLifecycleService>? _logger;
 
-    public SceneLifecycleService(IDbContextFactory<AppDbContext> factory) => _factory = factory;
+    public SceneLifecycleService(
+        IDbContextFactory<AppDbContext> factory,
+        IVectorStore? vectors = null,
+        ILogger<SceneLifecycleService>? logger = null)
+    {
+        _factory = factory;
+        _vectors = vectors;
+        _logger = logger;
+    }
 
     public async Task<Conversation?> FindActiveForParentAsync(int parentConversationId, CancellationToken ct = default)
     {
@@ -150,14 +161,37 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
         var mainRoleId = await db.SceneSessions.Where(s => s.Id == scene.SceneSessionId).Select(s => s.MainRoleId).SingleAsync(ct);
         if (roleId == mainRoleId) return;
         var member = await db.ConversationMembers.FirstOrDefaultAsync(m => m.ConversationId == scene.Id && m.RoleId == roleId, ct);
-        if (member is not null)
+        if (member is null) return;
+
+        member.Presence = SceneParticipantPresence.Left;
+        var participant = await db.SceneSessionParticipants.FirstOrDefaultAsync(p =>
+            p.SceneSessionId == scene.SceneSessionId && p.RoleId == roleId, ct);
+        if (participant is not null) participant.LeftAt = DateTime.UtcNow;
+
+        // Only application-created hidden roles are disposable. Visible roles belong to the
+        // user's role library (including presets) and leaving a scene must never delete them.
+        var isTemporaryRole = await db.Roles.AnyAsync(role => role.Id == roleId && role.IsHiddenSceneRole, ct);
+        var usedElsewhere = isTemporaryRole && await db.ConversationMembers.AnyAsync(other =>
+            other.ConversationId != scene.Id && other.RoleId == roleId &&
+            other.Presence == SceneParticipantPresence.Present, ct);
+        var ownsPrivateConversation = isTemporaryRole && await db.Conversations.AnyAsync(conversation =>
+            conversation.RoleId == roleId, ct);
+        var memoryVectorIds = isTemporaryRole && !usedElsewhere && !ownsPrivateConversation
+            ? await db.MemoryEntries
+                .Where(memory => memory.RoleId == roleId && memory.ExternalId != string.Empty)
+                .Select(memory => memory.ExternalId)
+                .Distinct()
+                .ToListAsync(ct)
+            : new List<string>();
+
+        if (isTemporaryRole && !usedElsewhere && !ownsPrivateConversation)
         {
-            member.Presence = SceneParticipantPresence.Left;
-            var participant = await db.SceneSessionParticipants.FirstOrDefaultAsync(p =>
-                p.SceneSessionId == scene.SceneSessionId && p.RoleId == roleId, ct);
-            if (participant is not null) participant.LeftAt = DateTime.UtcNow;
-            await db.SaveChangesAsync(ct);
+            db.MemoryEntries.RemoveRange(db.MemoryEntries.Where(memory => memory.RoleId == roleId));
+            db.RoleKnowledgeGroups.RemoveRange(db.RoleKnowledgeGroups.Where(binding => binding.RoleId == roleId));
+            db.Roles.RemoveRange(db.Roles.Where(role => role.Id == roleId && role.IsHiddenSceneRole));
         }
+        await db.SaveChangesAsync(ct);
+        await DeleteMemoryVectorsAsync(memoryVectorIds);
     }
 
     public async Task UpdateLocationAsync(int conversationId, string location, CancellationToken ct = default)
@@ -181,6 +215,42 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
         session.Status = SceneSessionStatus.Closing;
         await db.SaveChangesAsync(ct);
 
+        var sceneRoleIds = await db.ConversationMembers
+            .Where(member => member.ConversationId == conversation.Id)
+            .Select(member => member.RoleId)
+            .Distinct()
+            .ToListAsync(ct);
+        var temporaryRoleIds = await db.Roles
+            .Where(role => role.IsHiddenSceneRole && role.Id != session.MainRoleId && sceneRoleIds.Contains(role.Id))
+            .Select(role => role.Id)
+            .ToListAsync(ct);
+        if (temporaryRoleIds.Count > 0)
+        {
+            var usedByOtherConversations = await db.ConversationMembers
+                .Where(member => member.ConversationId != conversation.Id &&
+                    temporaryRoleIds.Contains(member.RoleId) &&
+                    member.Presence == SceneParticipantPresence.Present)
+                .Select(member => member.RoleId)
+                .Distinct()
+                .ToListAsync(ct);
+            var ownsPrivateConversation = await db.Conversations
+                .Where(item => item.RoleId.HasValue && temporaryRoleIds.Contains(item.RoleId.Value))
+                .Select(item => item.RoleId!.Value)
+                .Distinct()
+                .ToListAsync(ct);
+            temporaryRoleIds = temporaryRoleIds
+                .Except(usedByOtherConversations)
+                .Except(ownsPrivateConversation)
+                .ToList();
+        }
+        var temporaryMemoryVectorIds = temporaryRoleIds.Count == 0
+            ? new List<string>()
+            : await db.MemoryEntries
+                .Where(memory => temporaryRoleIds.Contains(memory.RoleId) && memory.ExternalId != string.Empty)
+                .Select(memory => memory.ExternalId)
+                .Distinct()
+                .ToListAsync(ct);
+
         var messages = await db.Messages.Where(m => m.ConversationId == conversation.Id).ToListAsync(ct);
         foreach (var message in messages)
         {
@@ -203,9 +273,33 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
         parent.UpdatedAt = DateTime.UtcNow;
         db.ConversationMembers.RemoveRange(db.ConversationMembers.Where(m => m.ConversationId == conversation.Id));
         db.Conversations.Remove(conversation);
+        if (temporaryRoleIds.Count > 0)
+        {
+            db.MemoryEntries.RemoveRange(db.MemoryEntries.Where(memory => temporaryRoleIds.Contains(memory.RoleId)));
+            db.RoleKnowledgeGroups.RemoveRange(db.RoleKnowledgeGroups.Where(binding => temporaryRoleIds.Contains(binding.RoleId)));
+            db.Roles.RemoveRange(db.Roles.Where(role => temporaryRoleIds.Contains(role.Id)));
+        }
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+
+        await DeleteMemoryVectorsAsync(temporaryMemoryVectorIds);
         return new SceneCloseResult(session.ParentConversationId, session.Id, messages.Count);
+    }
+
+    private async Task DeleteMemoryVectorsAsync(IReadOnlyList<string> vectorIds)
+    {
+        if (_vectors is null) return;
+        foreach (var vectorId in vectorIds)
+        {
+            try
+            {
+                await _vectors.DeleteAsync(vectorId, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Failed to delete memory vector for temporary scene role.");
+            }
+        }
     }
 
     private static async Task<Conversation> RequireAutoSceneAsync(AppDbContext db, int conversationId, CancellationToken ct)

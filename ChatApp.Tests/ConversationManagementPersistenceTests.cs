@@ -375,6 +375,12 @@ public class ConversationManagementPersistenceTests
                 hits.Select(hit => hit.Record.Metadata["sourceRoleName"]).OrderBy(name => name));
             Assert.Equal(2, (await memory.ListAllAsync()).Count);
 
+            var forgotten = (await memory.ListAllAsync()).Single(entry => entry.RoleId == 1);
+            await memory.ForgetAsync(forgotten.Id);
+            Assert.DoesNotContain(await memory.ListAllAsync(), entry => entry.Id == forgotten.Id);
+            Assert.DoesNotContain(await memory.RecallSharedAsync("共同经历"),
+                hit => hit.Record.Id == forgotten.ExternalId);
+
             await memory.ClearAllAsync();
             Assert.Empty(await memory.ListAllAsync());
             Assert.Empty(await memory.RecallSharedAsync("共同经历"));
@@ -444,6 +450,314 @@ public class ConversationManagementPersistenceTests
         }
     }
 
+    [Fact]
+    public async Task MemoryExtractionProcessesEveryCompleteBatchAndStoresOnlyConciseSummaries()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var factory = new TestDbContextFactory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Roles.Add(new Role { Name = "凯尔希" });
+                await db.SaveChangesAsync();
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var conversation = await history.CreateConversationAsync(1, "连续剧情");
+            foreach (var (author, content) in new[]
+                     {
+                         (MessageAuthor.User, "博士带着异常报告来到医疗部。"),
+                         (MessageAuthor.Assistant, "凯尔希确认报告异常，安排第一次检查。"),
+                         (MessageAuthor.User, "检查结束后，博士询问下午会议安排。"),
+                         (MessageAuthor.Assistant, "凯尔希要求先吃午饭，再去会议室。"),
+                         (MessageAuthor.User, "午饭后两人抵达会议室核对文件。"),
+                         (MessageAuthor.Assistant, "文件核对完成，下一步等待技术部结果。")
+                     })
+            {
+                await history.AddMessageAsync(new Message
+                {
+                    ConversationId = conversation.Id,
+                    RoleId = 1,
+                    Author = author,
+                    Content = content
+                });
+            }
+
+            var memory = new MemoryService(
+                factory,
+                new RecordingEmbeddingService(),
+                new SqliteVectorStore(NullLogger<SqliteVectorStore>.Instance, $"Data Source={path};Pooling=False"),
+                history,
+                new FixedConfigurationService(new AiSettings { MemoryBatchSize = 2, MemoryTopK = 10 }),
+                NullLogger<MemoryService>.Instance);
+
+            await memory.ProcessConversationAsync(conversation.Id);
+            await memory.ProcessConversationAsync(conversation.Id);
+
+            var entries = await memory.ListAllAsync();
+            Assert.Equal(3, entries.Count);
+            Assert.All(entries, entry =>
+            {
+                Assert.InRange(entry.Content.Length, 1, 50);
+                Assert.DoesNotContain('\n', entry.Content);
+                Assert.DoesNotContain("用户：", entry.Content);
+                Assert.DoesNotContain("AI：", entry.Content);
+            });
+            Assert.Equal(3, (await memory.RecallSharedAsync("医疗部会议文件")).Count);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
+    public async Task ReplyPreparationSummarizesCompleteBatchesThenReturnsOnlyPendingContext()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var factory = new TestDbContextFactory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Roles.Add(new Role { Name = "凯尔希" });
+                await db.SaveChangesAsync();
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var conversation = await history.CreateConversationAsync(1, "回复前记忆准备");
+            await history.AddMessageAsync(new Message
+            {
+                ConversationId = conversation.Id,
+                RoleId = 1,
+                Author = MessageAuthor.User,
+                Content = "第一条等待总结的用户消息"
+            });
+            await history.AddMessageAsync(new Message
+            {
+                ConversationId = conversation.Id,
+                RoleId = 1,
+                Author = MessageAuthor.Assistant,
+                Content = "第二条等待总结的角色回复"
+            });
+            await history.AddMessageAsync(new Message
+            {
+                ConversationId = conversation.Id,
+                RoleId = 1,
+                Author = MessageAuthor.User,
+                Content = "第三条尚未总结的当前问题"
+            });
+
+            var memory = new MemoryService(
+                factory,
+                new RecordingEmbeddingService(),
+                new SqliteVectorStore(NullLogger<SqliteVectorStore>.Instance, $"Data Source={path};Pooling=False"),
+                history,
+                new FixedConfigurationService(new AiSettings
+                {
+                    EnableLongTermMemory = true,
+                    MemoryBatchSize = 2,
+                    MemoryTopK = 5
+                }),
+                NullLogger<MemoryService>.Instance);
+
+            var replyContext = await memory.PrepareForReplyAsync(
+                conversation.Id,
+                1,
+                "当前问题");
+
+            Assert.Single(replyContext.LongTermMemories);
+            Assert.Contains("第三条尚未总结的当前问题", replyContext.UnsummarizedContext);
+            Assert.DoesNotContain("第一条等待总结的用户消息", replyContext.UnsummarizedContext);
+            Assert.DoesNotContain("第二条等待总结的角色回复", replyContext.UnsummarizedContext);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
+    public async Task GroupReplyPreparationIncludesOnlyUserAndCurrentRolePendingMessages()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var factory = new TestDbContextFactory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Roles.AddRange(new Role { Name = "阿米娅" }, new Role { Name = "凯尔希" });
+                await db.SaveChangesAsync();
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var conversation = await history.CreateGroupConversationAsync("角色隔离", [1, 2]);
+            await history.AddMessageAsync(new Message
+            {
+                ConversationId = conversation.Id,
+                RoleId = 0,
+                Author = MessageAuthor.User,
+                Content = "用户提出行动问题"
+            });
+            await history.AddMessageAsync(new Message
+            {
+                ConversationId = conversation.Id,
+                RoleId = 1,
+                Author = MessageAuthor.Assistant,
+                Content = "阿米娅尚未总结的答复"
+            });
+            await history.AddMessageAsync(new Message
+            {
+                ConversationId = conversation.Id,
+                RoleId = 2,
+                Author = MessageAuthor.Assistant,
+                Content = "凯尔希尚未总结的答复"
+            });
+
+            var memory = new MemoryService(
+                factory,
+                new RecordingEmbeddingService(),
+                new SqliteVectorStore(NullLogger<SqliteVectorStore>.Instance, $"Data Source={path};Pooling=False"),
+                history,
+                new FixedConfigurationService(new AiSettings { EnableLongTermMemory = false }),
+                NullLogger<MemoryService>.Instance);
+
+            var amiyaContext = await memory.PrepareForReplyAsync(conversation.Id, 1, "行动问题");
+            var kaltsitContext = await memory.PrepareForReplyAsync(conversation.Id, 2, "行动问题");
+
+            Assert.Contains("用户提出行动问题", amiyaContext.UnsummarizedContext);
+            Assert.Contains("阿米娅尚未总结的答复", amiyaContext.UnsummarizedContext);
+            Assert.DoesNotContain("凯尔希尚未总结的答复", amiyaContext.UnsummarizedContext);
+            Assert.Contains("用户提出行动问题", kaltsitContext.UnsummarizedContext);
+            Assert.Contains("凯尔希尚未总结的答复", kaltsitContext.UnsummarizedContext);
+            Assert.DoesNotContain("阿米娅尚未总结的答复", kaltsitContext.UnsummarizedContext);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
+    public async Task ReplyPreparationKeepsPendingContextWhenMemoryProvidersFail()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var factory = new TestDbContextFactory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Roles.Add(new Role { Name = "凯尔希" });
+                await db.SaveChangesAsync();
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var conversation = await history.CreateConversationAsync(1, "记忆服务失败回退");
+            await history.AddMessageAsync(new Message
+            {
+                ConversationId = conversation.Id,
+                RoleId = 1,
+                Author = MessageAuthor.User,
+                Content = "即使向量服务失败也必须保留的问题"
+            });
+            await history.AddMessageAsync(new Message
+            {
+                ConversationId = conversation.Id,
+                RoleId = 1,
+                Author = MessageAuthor.Assistant,
+                Content = "这一条也尚未成功总结"
+            });
+
+            var memory = new MemoryService(
+                factory,
+                new ThrowingEmbeddingService(),
+                new SqliteVectorStore(NullLogger<SqliteVectorStore>.Instance, $"Data Source={path};Pooling=False"),
+                history,
+                new FixedConfigurationService(new AiSettings
+                {
+                    EnableLongTermMemory = true,
+                    MemoryBatchSize = 2
+                }),
+                NullLogger<MemoryService>.Instance);
+
+            var replyContext = await memory.PrepareForReplyAsync(conversation.Id, 1, "当前问题");
+
+            Assert.Empty(replyContext.LongTermMemories);
+            Assert.Contains("即使向量服务失败也必须保留的问题", replyContext.UnsummarizedContext);
+            Assert.Contains("这一条也尚未成功总结", replyContext.UnsummarizedContext);
+            await using var verify = await factory.CreateDbContextAsync();
+            Assert.False(await verify.Settings.AnyAsync(setting => setting.Key == $"memconv:{conversation.Id}"));
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
+    public async Task ExistingOversizedAutomaticMemoryIsCompressedBeforeNextRecall()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var factory = new TestDbContextFactory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Roles.Add(new Role { Name = "凯尔希" });
+                db.Conversations.Add(new Conversation
+                {
+                    Id = 1,
+                    RoleId = 1,
+                    Type = ConversationType.Private,
+                    Title = "凯尔希私聊"
+                });
+                db.MemoryEntries.Add(new MemoryEntry
+                {
+                    RoleId = 1,
+                    ConversationId = 1,
+                    ExternalId = "mem:1:1:legacy:0",
+                    Content = string.Concat(Enumerable.Repeat("用户与凯尔希反复核对体检报告和会议文件。", 8))
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var embedding = new RecordingEmbeddingService();
+            var vectors = new SqliteVectorStore(NullLogger<SqliteVectorStore>.Instance,
+                $"Data Source={path};Pooling=False");
+            await vectors.UpsertAsync(new VectorRecord
+            {
+                Id = "mem:1:1:legacy:0",
+                Scope = "memory:shared",
+                Content = "旧的超长记忆",
+                Embedding = new[] { 0.5f, 0.5f }
+            });
+            var memory = new MemoryService(
+                factory,
+                embedding,
+                vectors,
+                new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance),
+                new FixedConfigurationService(new AiSettings { MemoryBatchSize = 50 }),
+                NullLogger<MemoryService>.Instance);
+
+            await memory.ProcessConversationAsync(1);
+
+            var entry = Assert.Single(await memory.ListAllAsync());
+            Assert.InRange(entry.Content.Length, 1, 50);
+            Assert.DoesNotContain('\n', entry.Content);
+            Assert.Contains(entry.Content, embedding.EmbeddedTexts);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
     private sealed class RecordingEmbeddingService : IEmbeddingService
     {
         public int CallCount { get; private set; }
@@ -462,6 +776,17 @@ public class ConversationManagementPersistenceTests
             EmbeddedTexts.AddRange(texts);
             return Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 0.5f, 0.5f }).ToArray());
         }
+    }
+
+    private sealed class ThrowingEmbeddingService : IEmbeddingService
+    {
+        public Task<float[]> EmbedAsync(string text, CancellationToken ct = default) =>
+            throw new InvalidOperationException("测试用 Embedding 失败");
+
+        public Task<IReadOnlyList<float[]>> EmbedBatchAsync(
+            IReadOnlyList<string> texts,
+            CancellationToken ct = default) =>
+            throw new InvalidOperationException("测试用 Embedding 失败");
     }
 
     private sealed class FixedConfigurationService(AiSettings settings) : IConfigurationService
