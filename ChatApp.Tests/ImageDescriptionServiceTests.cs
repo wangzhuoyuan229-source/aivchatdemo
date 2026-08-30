@@ -45,6 +45,33 @@ public class ImageDescriptionServiceTests
     }
 
     [Fact]
+    public void FaceRegionParserAcceptsMissingFoundWhenBoxIsValid()
+    {
+        var region = ImageDescriptionService.ParseFaceRegion("{\"box\":[100,80,500,520]}");
+
+        Assert.NotNull(region);
+        Assert.Equal(0.1, region!.Left, 3);
+        Assert.Equal(0.5, region.Right, 3);
+    }
+
+    [Fact]
+    public void FaceRegionParserExtractsBoxFromSurroundingProse()
+    {
+        var region = ImageDescriptionService.ParseFaceRegion(
+            "已找到人物面部。坐标如下：{\"found\":true,\"box\":[200,120,640,600]}，请使用该区域。");
+
+        Assert.NotNull(region);
+        Assert.Equal(0.2, region!.Left, 3);
+        Assert.Equal(0.64, region.Right, 3);
+    }
+
+    [Fact]
+    public void FaceRegionParserAcceptsStringFalse()
+    {
+        Assert.Null(ImageDescriptionService.ParseFaceRegion("{\"found\":\"false\",\"box\":[1,2,3,4]}"));
+    }
+
+    [Fact]
     public void NormalizationLimitsLongEdgeAndDoesNotModifyOriginal()
     {
         var path = Path.Combine(Path.GetTempPath(), $"chatapp-image-{Guid.NewGuid():N}.png");

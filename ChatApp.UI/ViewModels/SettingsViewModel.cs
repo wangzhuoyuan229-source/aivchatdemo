@@ -13,9 +13,10 @@ public partial class SettingsViewModel : ViewModelBase
 {
     public const string NoEmbeddingPreset = "未配置";
     public const string AlibabaEmbeddingPreset = "阿里云百炼（推荐 · text-embedding-v4）";
-    public const string SiliconFlowEmbeddingPreset = "SiliconFlow（BAAI/bge-m3）";
+    public const string SiliconFlowEmbeddingPreset = "SiliconFlow（Qwen3-Embedding-0.6B）";
     public const string OpenAiEmbeddingPreset = "OpenAI（text-embedding-3-small）";
     public const string CustomEmbeddingPreset = "自定义远程服务";
+    public const string SecretConfiguredPlaceholder = "已配置";
 
     private readonly IConfigurationService _config;
     private readonly IUiSettingsService _uiConfig;
@@ -40,7 +41,9 @@ public partial class SettingsViewModel : ViewModelBase
         nameof(VisionApiKey), nameof(VisionModel), nameof(VisionTimeoutSeconds),
         nameof(VisionMaxConcurrency), nameof(KnowledgeImageTopK), nameof(KnowledgeImageMinScore),
         nameof(KnowledgeContextCharBudget), nameof(KnowledgeNeighborRadius),
-        nameof(ChatTemperature), nameof(MemoryBatchSize), nameof(EnableLongTermMemory),
+        nameof(ChatTemperature), nameof(ResponseStyleName), nameof(ThinkingEffortName),
+        nameof(AutoReduceThinkingForShortInput),
+        nameof(MemoryBatchSize), nameof(EnableLongTermMemory),
         nameof(EnableKnowledgeBase), nameof(EnableVoice), nameof(EnableAffinity),
         nameof(EnableContextSummarization), nameof(ContextSummaryKeepRecent),
         nameof(GroupChatMode), nameof(MaxSpeakersPerTurn), nameof(RespondToOtherAgents)
@@ -50,15 +53,18 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private string _unifiedPresetName = UnifiedPresetNames.SiliconFlow;
     [ObservableProperty] private string _apiBaseUrl = string.Empty;
     [ObservableProperty] private string _apiKey = string.Empty;
+    [ObservableProperty] private string _apiKeyDisplay = string.Empty;
     [ObservableProperty] private string _chatModel = string.Empty;
     [ObservableProperty] private string _embeddingModel = string.Empty;
     [ObservableProperty] private string _embeddingApiBaseUrl = string.Empty;
     [ObservableProperty] private string _embeddingApiKey = string.Empty;
+    [ObservableProperty] private string _embeddingApiKeyDisplay = string.Empty;
     [ObservableProperty] private string _embeddingProviderPreset = NoEmbeddingPreset;
     [ObservableProperty] private string _visionProviderPresetName = VisionPresetNames.SiliconFlow;
     [ObservableProperty] private MultimodalApiProtocol _visionProtocol = MultimodalApiProtocol.ChatCompletions;
     [ObservableProperty] private string _visionApiBaseUrl = string.Empty;
     [ObservableProperty] private string _visionApiKey = string.Empty;
+    [ObservableProperty] private string _visionApiKeyDisplay = string.Empty;
     [ObservableProperty] private string _visionModel = string.Empty;
     [ObservableProperty] private int _visionTimeoutSeconds = 90;
     [ObservableProperty] private int _visionMaxConcurrency = 3;
@@ -71,6 +77,9 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private int _knowledgeContextCharBudget = 6000;
     [ObservableProperty] private int _knowledgeNeighborRadius = 1;
     [ObservableProperty] private double _chatTemperature = 0.65;
+    [ObservableProperty] private string _responseStyleName = ResponseStyleNames.Immersive;
+    [ObservableProperty] private string _thinkingEffortName = ThinkingEffortNames.High;
+    [ObservableProperty] private bool _autoReduceThinkingForShortInput;
     [ObservableProperty] private int _memoryBatchSize = 3;
     [ObservableProperty] private bool _enableLongTermMemory;
     [ObservableProperty] private bool _enableKnowledgeBase;
@@ -115,11 +124,39 @@ public partial class SettingsViewModel : ViewModelBase
         public const string Custom = "自定义";
     }
 
+    private static class ResponseStyleNames
+    {
+        public const string Immersive = "沉浸式（默认）";
+        public const string Concise = "简洁";
+    }
+
+    private static class ThinkingEffortNames
+    {
+        public const string High = "高（默认）";
+        public const string Medium = "中";
+        public const string Low = "低";
+        public const string Off = "关闭";
+    }
+
     /// <summary>Group-chat mode options for the settings dropdown.</summary>
     public ObservableCollection<GroupChatMode> GroupChatModeOptions { get; } = new()
     {
         GroupChatMode.RoundRobin,
         GroupChatMode.Hybrid
+    };
+
+    public ObservableCollection<string> ResponseStyleOptions { get; } = new()
+    {
+        ResponseStyleNames.Immersive,
+        ResponseStyleNames.Concise
+    };
+
+    public ObservableCollection<string> ThinkingEffortOptions { get; } = new()
+    {
+        ThinkingEffortNames.High,
+        ThinkingEffortNames.Medium,
+        ThinkingEffortNames.Low,
+        ThinkingEffortNames.Off
     };
 
     /// <summary>用户粘贴 API Key 后触发：根据 key 前缀 + 当前远程 ApiBaseUrl 综合识别服务商，
@@ -130,6 +167,40 @@ public partial class SettingsViewModel : ViewModelBase
         if (_isLoading) return;
         DetectProviderAndApplyModel(value, ApiBaseUrl);
     }
+
+    partial void OnApiKeyDisplayChanged(string value)
+    {
+        if (_isLoading) return;
+        ApplySecretDisplay(value, newValue => ApiKey = newValue);
+    }
+
+    partial void OnEmbeddingApiKeyDisplayChanged(string value)
+    {
+        if (_isLoading) return;
+        ApplySecretDisplay(value, newValue => EmbeddingApiKey = newValue);
+    }
+
+    partial void OnVisionApiKeyDisplayChanged(string value)
+    {
+        if (_isLoading) return;
+        ApplySecretDisplay(value, newValue => VisionApiKey = newValue);
+    }
+
+    private static void ApplySecretDisplay(string value, Action<string> applyRaw)
+    {
+        var input = value ?? string.Empty;
+        if (input == SecretConfiguredPlaceholder) return;
+        // The user is deleting the placeholder character by character: keep the
+        // persisted key until the field actually becomes empty or contains new text.
+        if (SecretConfiguredPlaceholder.StartsWith(input, StringComparison.Ordinal))
+            return;
+        if (input.StartsWith(SecretConfiguredPlaceholder, StringComparison.Ordinal))
+            input = input[SecretConfiguredPlaceholder.Length..];
+        applyRaw(input.Trim());
+    }
+
+    private static string FormatSecretDisplay(string? raw) =>
+        string.IsNullOrWhiteSpace(raw) ? string.Empty : SecretConfiguredPlaceholder;
 
     /// <summary>当 ApiBaseUrl 变化时（用户从下拉选择），若已填 key 则重新识别推荐模型。</summary>
     partial void OnApiBaseUrlChanged(string value)
@@ -186,7 +257,7 @@ public partial class SettingsViewModel : ViewModelBase
         {
             provider = "SiliconFlow";
             defaultChat = AiSettings.DefaultChatModel;
-            defaultEmbed = "BAAI/bge-m3";
+            defaultEmbed = AiSettings.DefaultEmbeddingModel;
             defaultUrl = "https://api.siliconflow.cn/v1";
         }
         // 规则2：基于 ApiKey 前缀的兜底识别（仅当 ApiBaseUrl 为空或未匹配时）
@@ -217,21 +288,21 @@ public partial class SettingsViewModel : ViewModelBase
 
         if (provider == "SiliconFlow")
         {
-            // 同步视觉预设：统一API下 SiliconFlow 的视觉模型为 Qwen/Qwen3-VL-...（带组织前缀），
-            // 旧的 qwen3-vl-flash 为 DashScope 专用，在 SiliconFlow 上会 404，需自动纠偏
+            // SiliconFlow 统一视觉预设优先使用更快的 7B 级模型；
+            // 旧的 DashScope 专用 ID 在 SiliconFlow 上会 404，需要自动纠偏。
             if (VisionModel is "qwen3-vl-flash" or "qwen3-vl-plus" or "qwen-vl-max" or "qwen2-vl-2b" ||
                 string.IsNullOrWhiteSpace(VisionModel) ||
                 !VisionModel.Contains('/'))
             {
                 VisionProviderPresetName = VisionPresetNames.SiliconFlow;
-                VisionModel = "Qwen/Qwen3-VL-32B-Instruct";
+                VisionModel = AiSettings.DefaultVisionModel;
                 VisionProtocol = MultimodalApiProtocol.ChatCompletions;
             }
             else if (VisionProviderPresetName != VisionPresetNames.SiliconFlow)
             {
                 VisionProviderPresetName = VisionPresetNames.SiliconFlow;
             }
-            ProviderHint = "已识别为 SiliconFlow 统一API（DeepSeek-V4-Flash + BAAI/bge-m3 + Qwen3-VL），单Key单端点已自动填充 ✓";
+            ProviderHint = "已识别为 SiliconFlow 统一API（DeepSeek-V4-Flash + Qwen3-Embedding-0.6B + Qwen3-VL-8B），单Key单端点已自动填充 ✓";
             return;
         }
         ProviderHint = provider == "DeepSeek"
@@ -374,7 +445,7 @@ public partial class SettingsViewModel : ViewModelBase
                     break;
                 case SiliconFlowEmbeddingPreset:
                     EmbeddingApiBaseUrl = "https://api.siliconflow.cn/v1";
-                    EmbeddingModel = "BAAI/bge-m3";
+                    EmbeddingModel = AiSettings.DefaultEmbeddingModel;
                     break;
                 case OpenAiEmbeddingPreset:
                     EmbeddingApiBaseUrl = "https://api.openai.com/v1";
@@ -428,7 +499,7 @@ public partial class SettingsViewModel : ViewModelBase
             normalizedModel.Equals("text-embedding-v4", StringComparison.OrdinalIgnoreCase))
             return AlibabaEmbeddingPreset;
         if (url.Equals("https://api.siliconflow.cn/v1", StringComparison.OrdinalIgnoreCase) &&
-            normalizedModel.Equals("BAAI/bge-m3", StringComparison.OrdinalIgnoreCase))
+            normalizedModel.Equals(AiSettings.DefaultEmbeddingModel, StringComparison.OrdinalIgnoreCase))
             return SiliconFlowEmbeddingPreset;
         if (url.Equals("https://api.openai.com/v1", StringComparison.OrdinalIgnoreCase) &&
             normalizedModel.Equals("text-embedding-3-small", StringComparison.OrdinalIgnoreCase))
@@ -500,16 +571,19 @@ public partial class SettingsViewModel : ViewModelBase
             UpdateUnifiedState();
             ApiBaseUrl = _settings.ApiBaseUrl;
             ApiKey = _settings.ApiKey;
+            ApiKeyDisplay = FormatSecretDisplay(_settings.ApiKey);
             ChatModel = _settings.ChatModel;
             EmbeddingModel = _settings.EmbeddingModel;
             EmbeddingApiBaseUrl = _settings.EmbeddingApiBaseUrl;
             EmbeddingApiKey = _settings.EmbeddingApiKey;
+            EmbeddingApiKeyDisplay = FormatSecretDisplay(_settings.EmbeddingApiKey);
             EmbeddingProviderPreset = DetectEmbeddingPreset(
                 _settings.EmbeddingApiBaseUrl, _settings.EmbeddingModel);
             VisionProviderPresetName = FormatVisionPreset(_settings.VisionProviderPreset);
             VisionProtocol = _settings.VisionProtocol;
             VisionApiBaseUrl = _settings.VisionApiBaseUrl;
             VisionApiKey = _settings.VisionApiKey;
+            VisionApiKeyDisplay = FormatSecretDisplay(_settings.VisionApiKey);
             VisionModel = _settings.VisionModel;
             VisionTimeoutSeconds = _settings.VisionTimeoutSeconds;
             VisionMaxConcurrency = _settings.VisionMaxConcurrency;
@@ -524,6 +598,9 @@ public partial class SettingsViewModel : ViewModelBase
             KnowledgeContextCharBudget = _settings.KnowledgeContextCharBudget;
             KnowledgeNeighborRadius = _settings.KnowledgeNeighborRadius;
             ChatTemperature = _settings.ChatTemperature;
+            ResponseStyleName = FormatResponseStyle(_settings.ResponseStyle);
+            ThinkingEffortName = FormatThinkingEffort(_settings.ThinkingEffort);
+            AutoReduceThinkingForShortInput = _settings.AutoReduceThinkingForShortInput;
             MemoryBatchSize = 3;
             EnableLongTermMemory = _settings.EnableLongTermMemory;
             EnableKnowledgeBase = _settings.EnableKnowledgeBase;
@@ -622,6 +699,9 @@ public partial class SettingsViewModel : ViewModelBase
         _settings.KnowledgeContextCharBudget = Math.Clamp(KnowledgeContextCharBudget, 200, 50_000);
         _settings.KnowledgeNeighborRadius = Math.Clamp(KnowledgeNeighborRadius, 0, 3);
         _settings.ChatTemperature = Math.Clamp(ChatTemperature, 0, 2);
+        _settings.ResponseStyle = ParseResponseStyle(ResponseStyleName);
+        _settings.ThinkingEffort = ParseThinkingEffort(ThinkingEffortName);
+        _settings.AutoReduceThinkingForShortInput = AutoReduceThinkingForShortInput;
         _settings.MemoryBatchSize = 3;
         _settings.EnableLongTermMemory = EnableLongTermMemory;
         _settings.EnableKnowledgeBase = EnableKnowledgeBase;
@@ -665,6 +745,17 @@ public partial class SettingsViewModel : ViewModelBase
         SecretRedaction.Register(_settings.ApiKey);
         SecretRedaction.Register(_settings.ResolveEmbeddingApiKey());
         SecretRedaction.Register(_settings.ResolveVisionApiKey());
+    }
+
+    [RelayCommand]
+    private void ApplyRecommendedIndependentPreset()
+    {
+        UseUnifiedApi = false;
+        ApiBaseUrl = AiSettings.DefaultApiBaseUrl;
+        ChatModel = AiSettings.DefaultChatModel;
+        EmbeddingProviderPreset = AlibabaEmbeddingPreset;
+        VisionProviderPresetName = VisionPresetNames.Alibaba;
+        StatusText = "已应用推荐三路独立配置：SiliconFlow 聊天 + 阿里百炼 Embedding/视觉，请分别填写三个服务的 API Key。";
     }
 
     [RelayCommand]
@@ -801,6 +892,34 @@ public partial class SettingsViewModel : ViewModelBase
         await ClipboardService.CopyTextAsync(text);
         StatusText = "已复制到剪贴板";
     }
+
+    private static ChatResponseStyle ParseResponseStyle(string value) => value switch
+    {
+        ResponseStyleNames.Concise => ChatResponseStyle.Concise,
+        _ => ChatResponseStyle.Immersive
+    };
+
+    private static string FormatResponseStyle(ChatResponseStyle value) => value switch
+    {
+        ChatResponseStyle.Concise => ResponseStyleNames.Concise,
+        _ => ResponseStyleNames.Immersive
+    };
+
+    private static ChatThinkingEffort ParseThinkingEffort(string value) => value switch
+    {
+        ThinkingEffortNames.Medium => ChatThinkingEffort.Medium,
+        ThinkingEffortNames.Low => ChatThinkingEffort.Low,
+        ThinkingEffortNames.Off => ChatThinkingEffort.Off,
+        _ => ChatThinkingEffort.High
+    };
+
+    private static string FormatThinkingEffort(ChatThinkingEffort value) => value switch
+    {
+        ChatThinkingEffort.Medium => ThinkingEffortNames.Medium,
+        ChatThinkingEffort.Low => ThinkingEffortNames.Low,
+        ChatThinkingEffort.Off => ThinkingEffortNames.Off,
+        _ => ThinkingEffortNames.High
+    };
 
     private static VisionProviderPreset ParseVisionPreset(string value) => value switch
     {

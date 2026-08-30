@@ -46,10 +46,18 @@ public class MemoryService : IMemoryService
         _logger = logger;
     }
 
+    public Task<MemoryReplyContext> PrepareForReplyAsync(
+        int conversationId,
+        int roleId,
+        string query,
+        CancellationToken ct = default) =>
+        PrepareForReplyAsync(conversationId, roleId, query, null, ct);
+
     public async Task<MemoryReplyContext> PrepareForReplyAsync(
         int conversationId,
         int roleId,
         string query,
+        IReadOnlySet<int>? recentWindowMessageIds,
         CancellationToken ct = default)
     {
         var settings = await _config.LoadAsync(ct);
@@ -85,14 +93,16 @@ public class MemoryService : IMemoryService
                 roleId);
         }
 
-        var unsummarizedContext = await BuildUnsummarizedContextAsync(conversationId, roleId, ct);
+        var unsummarizedContext = await BuildUnsummarizedContextAsync(
+            conversationId, roleId, recentWindowMessageIds, ct);
         return new MemoryReplyContext(memories, unsummarizedContext);
     }
 
     public Task<string> GetUnsummarizedContextAsync(
         int conversationId,
         int roleId,
-        CancellationToken ct = default) => BuildUnsummarizedContextAsync(conversationId, roleId, ct);
+        CancellationToken ct = default) =>
+        BuildUnsummarizedContextAsync(conversationId, roleId, null, ct);
 
     private async Task<bool> ConversationUsesTrackedTurnsAsync(int conversationId, CancellationToken ct)
     {
@@ -198,7 +208,23 @@ public class MemoryService : IMemoryService
 
         if (conv.Type == ConversationType.Private && conv.RoleId is null) return;
         var progressKey = $"memconv:{conversationId}";
-        var lastId = await ReadProgressAsync(progressKey, ct);
+        var batchSize = Math.Max(2, settings.MemoryBatchSize);
+
+        var hasTrackedTurns = await HasTrackedTurnsAsync(conv, ct);
+        var hasDueTrackedBatch = hasTrackedTurns && await HasCompletedTrackedBatchAsync(conv, ct);
+
+        IReadOnlyList<Message>? legacyPending = null;
+        if (!hasTrackedTurns)
+        {
+            var lastId = await ReadProgressAsync(progressKey, ct);
+            var newer = await _history.GetMessagesAsync(conversationId, int.MaxValue, ct);
+            legacyPending = newer.Where(m => m.Id > lastId).ToList();
+        }
+
+        var hasDueLegacyBatch = legacyPending is not null && legacyPending.Count >= batchSize;
+        var hasOversizedMemories = await HasOversizedAutomaticMemoriesAsync(conversationId, ct);
+        if (!hasDueTrackedBatch && !hasDueLegacyBatch && !hasOversizedMemories)
+            return;
 
         Kernel? summaryKernel = null;
         IChatCompletionService? summaryChat = null;
@@ -206,8 +232,7 @@ public class MemoryService : IMemoryService
         {
             try
             {
-                summaryKernel = KernelFactory.Build(settings);
-                summaryChat = summaryKernel.GetRequiredService<IChatCompletionService>();
+                (summaryKernel, summaryChat) = ChatKernelProvider.Shared.GetRuntime(settings);
             }
             catch (Exception ex)
             {
@@ -215,10 +240,12 @@ public class MemoryService : IMemoryService
             }
         }
 
-        var storedCount = await CompressOversizedAutomaticMemoriesAsync(
-            conversationId, settings, summaryChat, summaryKernel, ct);
+        var storedCount = hasOversizedMemories
+            ? await CompressOversizedAutomaticMemoriesAsync(
+                conversationId, settings, summaryChat, summaryKernel, ct)
+            : 0;
 
-        if (await HasTrackedTurnsAsync(conv, ct))
+        if (hasTrackedTurns)
         {
             storedCount += await ProcessCompletedTurnsAsync(
                 conv, settings, summaryChat, summaryKernel, ct);
@@ -231,9 +258,7 @@ public class MemoryService : IMemoryService
             return;
         }
 
-        var newer = await _history.GetMessagesAsync(conversationId, int.MaxValue, ct);
-        var pending = newer.Where(m => m.Id > lastId).ToList();
-        var batchSize = Math.Max(2, settings.MemoryBatchSize);
+        var pending = legacyPending!.ToList();
         while (pending.Count >= batchSize)
         {
             var batch = pending.Take(batchSize).ToList();
@@ -253,6 +278,36 @@ public class MemoryService : IMemoryService
             _logger.LogInformation("Stored or compressed {Count} concise memories for conversation {Id}.",
                 storedCount, conversationId);
         }
+    }
+
+    private async Task<bool> HasCompletedTrackedBatchAsync(
+        Conversation conversation,
+        CancellationToken ct)
+    {
+        if (conversation.StorySessionId is not int storySessionId) return false;
+        var (scopeKind, scopeId) = ResolveMemoryScope(conversation);
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var checkpoint = await db.MemoryCheckpoints.AsNoTracking().FirstOrDefaultAsync(item =>
+            item.StorySessionId == storySessionId && item.ScopeKind == scopeKind && item.ScopeId == scopeId, ct);
+        var lastTurnIndex = checkpoint?.LastSummarizedTurnIndex ?? -1;
+        return await db.DialogueTurns.CountAsync(turn =>
+            turn.StorySessionId == storySessionId &&
+            turn.MemoryScopeKind == scopeKind &&
+            turn.MemoryScopeId == scopeId &&
+            turn.Status == DialogueTurnStatus.Completed &&
+            turn.TurnIndex > lastTurnIndex, ct) >= CompleteTurnsPerMemory;
+    }
+
+    private async Task<bool> HasOversizedAutomaticMemoriesAsync(
+        int conversationId,
+        CancellationToken ct)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        return (await db.MemoryEntries.AsNoTracking()
+                .Where(entry => entry.ConversationId == conversationId)
+                .Select(entry => entry.Content)
+                .ToListAsync(ct))
+            .Any(content => content.Length > 50);
     }
 
     public async Task<IReadOnlyList<VectorSearchHit>> RecallSharedAsync(string query, CancellationToken ct = default)
@@ -490,18 +545,22 @@ public class MemoryService : IMemoryService
     private async Task<string> BuildUnsummarizedContextAsync(
         int conversationId,
         int roleId,
+        IReadOnlySet<int>? recentWindowMessageIds,
         CancellationToken ct)
     {
         var conversation = await _history.GetConversationAsync(conversationId, ct);
         if (conversation is null) return string.Empty;
         if (conversation.StorySessionId is int storySessionId)
         {
-            var tracked = await BuildTrackedUnsummarizedContextAsync(conversation, storySessionId, roleId, ct);
+            var tracked = await BuildTrackedUnsummarizedContextAsync(
+                conversation, storySessionId, roleId, recentWindowMessageIds, ct);
             if (tracked.HasTrackedTurns) return tracked.Context;
         }
         var lastId = await ReadProgressAsync($"memconv:{conversationId}", ct);
         var pending = (await _history.GetMessagesAsync(conversationId, int.MaxValue, ct))
-            .Where(message => message.Id > lastId && message.Author != MessageAuthor.System);
+            .Where(message => message.Id > lastId && message.Author != MessageAuthor.System)
+            .Where(message => recentWindowMessageIds is null ||
+                              !recentWindowMessageIds.Contains(message.Id));
         if (conversation.Type == ConversationType.Group)
         {
             pending = pending.Where(message =>
@@ -520,6 +579,7 @@ public class MemoryService : IMemoryService
         Conversation conversation,
         int storySessionId,
         int roleId,
+        IReadOnlySet<int>? recentWindowMessageIds,
         CancellationToken ct)
     {
         var (scopeKind, scopeId) = ResolveMemoryScope(conversation);
@@ -551,6 +611,8 @@ public class MemoryService : IMemoryService
                 .ToListAsync(ct);
         if (conversation.Type == ConversationType.Group)
             messages = messages.Where(message => message.Author == MessageAuthor.User || message.RoleId == roleId).ToList();
+        if (recentWindowMessageIds is not null)
+            messages = messages.Where(message => !recentWindowMessageIds.Contains(message.Id)).ToList();
         var roleName = await db.Roles.AsNoTracking()
             .Where(role => role.Id == roleId)
             .Select(role => role.Name)
@@ -1025,7 +1087,7 @@ public class MemoryService : IMemoryService
             history.AddUserMessage($"请整理以下对话：\n{transcript}");
             var result = await summaryChat.GetChatMessageContentAsync(
                 history,
-                KernelFactory.CreateChatExecutionSettings(settings, 0.1, maxTokens: 420),
+                KernelFactory.CreateUtilityExecutionSettings(settings, 0.1, maxTokens: 420),
                 summaryKernel,
                 ct);
             var parsed = ParseMemorySummaries(result.Content);
@@ -1062,7 +1124,7 @@ public class MemoryService : IMemoryService
             history.AddUserMessage($"请把以下完整三轮合并为一条事件摘要：\n{transcript}");
             var result = await summaryChat.GetChatMessageContentAsync(
                 history,
-                KernelFactory.CreateChatExecutionSettings(settings, 0.1, maxTokens: 160),
+                KernelFactory.CreateUtilityExecutionSettings(settings, 0.1, maxTokens: 160),
                 summaryKernel,
                 ct);
             var parsed = ParseMemorySummaries(result.Content);

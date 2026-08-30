@@ -1,5 +1,6 @@
 using ChatApp.Core.Models;
 using ChatApp.Core.Services;
+using ChatApp.UI.Services;
 using ChatApp.UI.ViewModels;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -33,10 +34,39 @@ public sealed class ChatAutoScrollTests
         Assert.Equal("回复完成", viewModel.Messages[^1].Content);
     }
 
+    [Fact]
+    public async Task PrivateSendPassesSceneConfirmationCallbackToOrchestrator()
+    {
+        var dialogs = new MemoryDialogService(confirmResult: true);
+        var chat = new ConfirmingChatService();
+        var navigation = new NoopNavigation();
+        var viewModel = new ChatViewModel(
+            chat,
+            null!,
+            null!,
+            null!,
+            null!,
+            dialogs,
+            navigation,
+            NullLogger<ChatViewModel>.Instance)
+        {
+            Conversation = new Conversation { Id = 7, RoleId = 3, Type = ConversationType.Private },
+            Role = new Role { Id = 3, Name = "凯尔希", Avatar = "K" },
+            InputText = "（阿米娅走进来）"
+        };
+
+        await viewModel.SendCommand.ExecuteAsync(null);
+
+        Assert.True(chat.CallbackInvoked);
+        Assert.True(dialogs.ConfirmRequested);
+        Assert.Equal(99, navigation.OpenedConversationId);
+    }
+
     private sealed class ImmediateChatService : IChatService
     {
         public Task<Message> SendAsync(int conversationId, string userText,
-            IProgress<string>? streamingProgress = null, CancellationToken ct = default)
+            IProgress<string>? streamingProgress = null, CancellationToken ct = default,
+            Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null)
         {
             return Task.FromResult(new Message
             {
@@ -58,13 +88,88 @@ public sealed class ChatAutoScrollTests
 
     private sealed class NoopNavigation : INavigation
     {
+        public int? OpenedConversationId { get; private set; }
+
         public Task OpenChatForRoleAsync(Role role) => Task.CompletedTask;
-        public Task OpenConversationAsync(int conversationId) => Task.CompletedTask;
+
+        public Task OpenConversationAsync(int conversationId)
+        {
+            OpenedConversationId = conversationId;
+            return Task.CompletedTask;
+        }
+
         public void CloseConversationIfOpen(int conversationId) { }
         public Task OpenNewGroupChatAsync(IReadOnlyList<Role> members, string title, string? avatar = null) =>
             Task.CompletedTask;
         public void Navigate(string pageKey) { }
         public Task RevealKnowledgeDocumentAsync(int documentId) => Task.CompletedTask;
         public Task OpenMemoryManagementAsync() => Task.CompletedTask;
+    }
+
+    private sealed class ConfirmingChatService : IChatService
+    {
+        public bool CallbackInvoked { get; private set; }
+
+        public async Task<Message> SendAsync(
+            int conversationId,
+            string userText,
+            IProgress<string>? streamingProgress = null,
+            CancellationToken ct = default,
+            Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null)
+        {
+            if (confirmSceneOpenAsync is not null)
+            {
+                CallbackInvoked = true;
+                await confirmSceneOpenAsync(
+                    new SceneOpenProposal("进入临时场景？", "是否进入？", new[] { "阿米娅" }, "会议室", "会议"),
+                    ct);
+            }
+
+            return new Message
+            {
+                ConversationId = conversationId,
+                RoleId = 3,
+                Author = MessageAuthor.Assistant,
+                Content = "（阿米娅加入了对话。）",
+                NavigateToConversationId = 99
+            };
+        }
+
+        public Task<Message> RegenerateAsync(int conversationId,
+            IProgress<string>? streamingProgress = null, CancellationToken ct = default) =>
+            SendAsync(conversationId, string.Empty, streamingProgress, ct);
+
+        public Task<Message> GreetAsync(int conversationId, CancellationToken ct = default) =>
+            SendAsync(conversationId, string.Empty, null, ct);
+    }
+
+    private sealed class MemoryDialogService : IDialogService
+    {
+        private readonly bool _confirmResult;
+        public bool ConfirmRequested { get; private set; }
+
+        public MemoryDialogService(bool confirmResult) => _confirmResult = confirmResult;
+
+        public Task<bool> ConfirmAsync(string message, string title)
+        {
+            ConfirmRequested = true;
+            return Task.FromResult(_confirmResult);
+        }
+
+        public Task<string?> PickFileAsync() => Task.FromResult<string?>(null);
+        public Task<IReadOnlyList<string>> PickFilesAsync() =>
+            Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        public Task<string?> PickFolderAsync() => Task.FromResult<string?>(null);
+        public Task<IReadOnlyList<string>> PickFoldersAsync() =>
+            Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        public Task ShowErrorAsync(string message, string title = "错误") => Task.CompletedTask;
+        public Task<(bool confirmed, string text)> PromptAsync(
+            string prompt, string defaultValue = "", string title = "输入") =>
+            Task.FromResult((false, string.Empty));
+        public Task<(bool confirmed, int? value)> SelectAsync(
+            string prompt, IEnumerable<(string label, int? value)> options, string title = "选择") =>
+            Task.FromResult((false, (int?)null));
+        public Task<DeleteGroupChoice?> ConfirmDeleteGroupAsync(string message, string title) =>
+            Task.FromResult<DeleteGroupChoice?>(null);
     }
 }

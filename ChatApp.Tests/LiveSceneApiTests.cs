@@ -25,8 +25,7 @@ public sealed class LiveSceneApiTests
         if (Environment.GetEnvironmentVariable("CHATAPP_RUN_LIVE_SCENE_TEST") != "1") return;
         var settings = await LoadLiveSettingsAsync();
 
-        var kernel = KernelFactory.Build(settings);
-        var chat = kernel.GetRequiredService<IChatCompletionService>();
+        var (kernel, chat) = ChatKernelProvider.Shared.GetRuntime(settings);
         var directorHistory = new ChatHistory(
             "你是场景调度器，只输出JSON：action, enteringRoleIds, leavingRoleIds, targetRoleIds, location, reason, summary。" +
             "只有角色实际来到当前时空才open；括号内注视决定targetRoleIds。");
@@ -34,7 +33,7 @@ public sealed class LiveSceneApiTests
             "主角色1凯尔希，候选2阿米娅、3缪尔赛思。用户扮演博士。" +
             "当前在会议室，用户说：（门打开，阿米娅抱着文件走进来。我看向阿米娅）");
         var directorReply = await chat.GetChatMessageContentAsync(directorHistory,
-            KernelFactory.CreateChatExecutionSettings(settings, 0.1), kernel);
+            KernelFactory.CreateUtilityExecutionSettings(settings, 0.1, maxTokens: 400), kernel);
         var decision = SceneDirectorService.ParseDecision(directorReply.Content, false);
         Assert.True(decision?.Action == SceneAction.Open,
             $"导演输出未识别为 open：{directorReply.Content}");

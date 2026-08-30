@@ -2,6 +2,7 @@
              xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:conv="using:ChatApp.UI.Converters"
+             xmlns:controls="using:ChatApp.UI.Controls"
              Background="{DynamicResource BgBrush}">
     <UserControl.Resources>
         <conv:StringToVisibilityConverter x:Key="StringToVis"/>
@@ -44,16 +45,18 @@
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
+                        <Button Classes="ghost" Content="应用推荐三路独立配置" Command="{Binding ApplyRecommendedIndependentPresetCommand}"
+                                VerticalAlignment="Center" Padding="10,4"/>
                     </StackPanel>
 
                     <StackPanel IsVisible="{Binding UseUnifiedApi}" Margin="0,0,0,12">
                         <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,0,2">
                             <TextBlock Text="统一 API 预设" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                            <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="统一模式下无需单独选模型，选一个预设即可一键填好对话/向量/视觉三模型。&#10;• SiliconFlow（推荐）：DeepSeek-V4-Flash + BAAI/bge-m3 + Qwen3-VL&#10;• 阿里云百炼：qwen-plus + text-embedding-v4 + qwen3-vl-flash&#10;• OpenAI：gpt-4o-mini + text-embedding-3-small&#10;选自定义可单独手填模型。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                            <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="统一模式下无需单独选模型，选一个预设即可一键填好对话/向量/视觉三模型。&#10;• SiliconFlow（推荐）：DeepSeek-V4-Flash + Qwen3-Embedding-0.6B + Qwen3-VL-8B&#10;• 阿里云百炼：qwen-plus + text-embedding-v4 + qwen3-vl-flash&#10;• OpenAI：gpt-4o-mini + text-embedding-3-small&#10;选自定义可单独手填模型。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
                                 <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
-                                        <TextBlock Text="统一模式下无需单独选模型，选一个预设即可一键填好对话/向量/视觉三模型。&#10;• SiliconFlow（推荐）：DeepSeek-V4-Flash + BAAI/bge-m3 + Qwen3-VL&#10;• 阿里云百炼：qwen-plus + text-embedding-v4 + qwen3-vl-flash&#10;• OpenAI：gpt-4o-mini + text-embedding-3-small&#10;选自定义可单独手填模型。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
+                                        <TextBlock Text="统一模式下无需单独选模型，选一个预设即可一键填好对话/向量/视觉三模型。&#10;• SiliconFlow（推荐）：DeepSeek-V4-Flash + Qwen3-Embedding-0.6B + Qwen3-VL-8B&#10;• 阿里云百炼：qwen-plus + text-embedding-v4 + qwen3-vl-flash&#10;• OpenAI：gpt-4o-mini + text-embedding-3-small&#10;选自定义可单独手填模型。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
@@ -87,7 +90,7 @@
                                 </Button.Flyout>
                             </Button>
                     </StackPanel>
-                    <TextBox Text="{Binding ApiKey}" PasswordChar="●" Margin="0,4,0,4"/>
+                    <controls:SecretTextBox Text="{Binding ApiKeyDisplay}" Margin="0,4,0,4"/>
                     <TextBlock Text="{Binding ProviderHint}" FontSize="11" Foreground="{DynamicResource AccentBrush}"
                                Margin="0,0,0,12" TextWrapping="Wrap" IsVisible="{Binding ProviderHint, Converter={StaticResource StringToVis}}"/>
 
@@ -174,7 +177,7 @@
                                 </Button.Flyout>
                             </Button>
                         </StackPanel>
-                        <TextBox Text="{Binding EmbeddingApiKey}" PasswordChar="●" Margin="0,4,0,0"/>
+                        <controls:SecretTextBox Text="{Binding EmbeddingApiKeyDisplay}" Margin="0,4,0,0"/>
                         <TextBlock Text="留空时沿用上方聊天端点和 Key；DeepSeek 不提供 Embedding 时，请填写其他远程服务。"
                                    FontSize="11" Foreground="{DynamicResource TextSubBrush}"
                                    Margin="0,8,0,0" TextWrapping="Wrap"/>
@@ -267,7 +270,7 @@
                                 </Button.Flyout>
                             </Button>
                         </StackPanel>
-                        <TextBox Text="{Binding VisionApiKey}" PasswordChar="●" Margin="0,4,0,0"/>
+                        <controls:SecretTextBox Text="{Binding VisionApiKeyDisplay}" Margin="0,4,0,0"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,12,0,0" IsEnabled="{Binding AreIndividualModelsEnabled}">
                         <TextBlock Text="视觉模型或 Endpoint ID" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
@@ -544,6 +547,54 @@
                             </Button>
                         </StackPanel>
                         <TextBox Text="{Binding ChatTemperature}" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <Grid Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="16"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <TextBlock Text="回复长度风格" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
+                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="沉浸式：每轮通常 6—10 段、约 550—1000 字，适合深度角色扮演。&#10;简洁：每轮通常 2—4 段、约 150—350 字，首 token 和总时长更短。&#10;两种模式都不会删除场景、记忆和知识库能力。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                    <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                                    <Button.Flyout>
+                                        <Flyout Placement="Right">
+                                            <TextBlock Text="沉浸式：每轮通常 6—10 段、约 550—1000 字，适合深度角色扮演。&#10;简洁：每轮通常 2—4 段、约 150—350 字，首 token 和总时长更短。&#10;两种模式都不会删除场景、记忆和知识库能力。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+                            <ComboBox ItemsSource="{Binding ResponseStyleOptions}" SelectedItem="{Binding ResponseStyleName}"
+                                      Margin="0,4,0,0" Width="200" HorizontalAlignment="Left"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <TextBlock Text="思考强度" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
+                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="主角色扮演模型回复前思考多久。&#10;高：质量最稳，首 token 可能较慢（默认）。&#10;中/低：更快，剧情复杂时细节可能减少。&#10;关闭：只适合简单问答或想最快出字。&#10;场景导演、选角和记忆摘要始终使用低思考模式，不受此设置影响。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                    <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                                    <Button.Flyout>
+                                        <Flyout Placement="Right">
+                                            <TextBlock Text="主角色扮演模型回复前思考多久。&#10;高：质量最稳，首 token 可能较慢（默认）。&#10;中/低：更快，剧情复杂时细节可能减少。&#10;关闭：只适合简单问答或想最快出字。&#10;场景导演、选角和记忆摘要始终使用低思考模式，不受此设置影响。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+                            <ComboBox ItemsSource="{Binding ThinkingEffortOptions}" SelectedItem="{Binding ThinkingEffortName}"
+                                      Margin="0,4,0,0" Width="200" HorizontalAlignment="Left"/>
+                        </StackPanel>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,12,0,0">
+                        <CheckBox Content="简单回复自动降低思考（实验）" IsChecked="{Binding AutoReduceThinkingForShortInput}" VerticalAlignment="Center"/>
+                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="打开后，当你只回复“好、继续、知道了”这类很短的话，AI 会临时用低思考模式，出字更快。&#10;复杂剧情、有知识命中或场景转换时仍用你设置的思考强度。&#10;实验功能，默认关闭。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                            <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Button.Flyout>
+                                <Flyout Placement="Right">
+                                    <TextBlock Text="打开后，当你只回复“好、继续、知道了”这类很短的话，AI 会临时用低思考模式，出字更快。&#10;复杂剧情、有知识命中或场景转换时仍用你设置的思考强度。&#10;实验功能，默认关闭。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
                     </StackPanel>
                     <TextBlock Text="严格模式：未命中角色绑定资料时，涉及客观设定的问题会要求角色承认无法确认。"
                                FontSize="11" Foreground="{DynamicResource TextSubBrush}" Margin="0,10,0,0" TextWrapping="Wrap"/>

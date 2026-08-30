@@ -310,6 +310,135 @@ public class UnifiedApiSettingsTests
         Assert.True(viewModel.AreIndividualModelsEnabled);
     }
 
+    [Fact]
+    public void IndependentAlibabaVisionPresetWithBlankKeyIsNotMigratedToSiliconFlow()
+    {
+        var settings = new AiSettings
+        {
+            UseUnifiedApi = false,
+            ApiBaseUrl = "https://api.siliconflow.cn/v1",
+            ChatModel = AiSettings.DefaultChatModel,
+            VisionProviderPreset = VisionProviderPreset.AlibabaModelStudio,
+            VisionProtocol = MultimodalApiProtocol.ChatCompletions,
+            VisionApiBaseUrl = VisionProviderProfiles.Get(VisionProviderPreset.AlibabaModelStudio).baseUrl,
+            VisionModel = VisionProviderProfiles.Get(VisionProviderPreset.AlibabaModelStudio).model,
+            VisionApiKey = string.Empty
+        };
+
+        var changed = settings.MigrateToRemoteApiOnly();
+
+        Assert.False(changed);
+        Assert.Equal(VisionProviderPreset.AlibabaModelStudio, settings.VisionProviderPreset);
+        Assert.Equal("qwen3-vl-flash", settings.VisionModel);
+        Assert.Equal("https://dashscope.aliyuncs.com/compatible-mode/v1", settings.VisionApiBaseUrl);
+    }
+
+    [Fact]
+    public void CurrentModelProfileIsAlreadyCurrentAndNeverMutatesDefaults()
+    {
+        var settings = new AiSettings
+        {
+            UseUnifiedApi = true,
+            ApiBaseUrl = "https://api.siliconflow.cn/v1",
+            ChatModel = AiSettings.DefaultChatModel,
+            EmbeddingModel = AiSettings.DefaultEmbeddingModel,
+            VisionModel = AiSettings.DefaultVisionModel
+        };
+
+        Assert.False(settings.MigrateToCurrentModelProfile());
+        Assert.Equal(AiSettings.CurrentModelProfileVersion, settings.ModelProfileVersion);
+        Assert.Equal(AiSettings.DefaultEmbeddingModel, settings.EmbeddingModel);
+        Assert.Equal(AiSettings.DefaultVisionModel, settings.VisionModel);
+    }
+
+    [Fact]
+    public void LegacySiliconFlowRecommendationMigratesEmbeddingAndVisionModels()
+    {
+        var settings = new AiSettings
+        {
+            ModelProfileVersion = 1,
+            UseUnifiedApi = true,
+            ApiBaseUrl = "https://api.siliconflow.cn/v1",
+            ChatModel = AiSettings.DefaultChatModel,
+            EmbeddingModel = AiSettings.LegacySiliconFlowEmbeddingModel,
+            VisionProviderPreset = VisionProviderPreset.SiliconFlow,
+            VisionProtocol = MultimodalApiProtocol.ChatCompletions,
+            VisionApiBaseUrl = "https://api.siliconflow.cn/v1",
+            VisionModel = AiSettings.LegacySiliconFlowVisionModel
+        };
+
+        Assert.True(settings.MigrateToCurrentModelProfile());
+
+        Assert.Equal(AiSettings.CurrentModelProfileVersion, settings.ModelProfileVersion);
+        Assert.Equal(AiSettings.DefaultEmbeddingModel, settings.EmbeddingModel);
+        Assert.Equal(AiSettings.DefaultVisionModel, settings.VisionModel);
+        Assert.Equal(VisionProviderPreset.SiliconFlow, settings.VisionProviderPreset);
+        Assert.Equal(MultimodalApiProtocol.ChatCompletions, settings.VisionProtocol);
+        Assert.Equal(
+            VisionProviderProfiles.Get(VisionProviderPreset.SiliconFlow).baseUrl,
+            settings.VisionApiBaseUrl);
+    }
+
+    [Fact]
+    public void ModelProfileMigrationPreservesCustomModelsButStampsVersion()
+    {
+        var settings = new AiSettings
+        {
+            ModelProfileVersion = 1,
+            UseUnifiedApi = true,
+            ApiBaseUrl = "https://api.siliconflow.cn/v1",
+            ChatModel = "deepseek-ai/DeepSeek-V3.1",
+            EmbeddingModel = "custom-embedding",
+            VisionModel = "custom-vision"
+        };
+
+        Assert.True(settings.MigrateToCurrentModelProfile());
+
+        Assert.Equal(AiSettings.CurrentModelProfileVersion, settings.ModelProfileVersion);
+        Assert.Equal("custom-embedding", settings.EmbeddingModel);
+        Assert.Equal("custom-vision", settings.VisionModel);
+    }
+
+    [Fact]
+    public void ModelProfileMigrationDoesNotTouchIndependentOrOtherProviders()
+    {
+        var settings = new AiSettings
+        {
+            ModelProfileVersion = 1,
+            UseUnifiedApi = false,
+            ApiBaseUrl = "https://api.deepseek.com/v1",
+            ChatModel = AiSettings.DeepSeekOfficialChatModel,
+            EmbeddingModel = AiSettings.LegacySiliconFlowEmbeddingModel,
+            VisionModel = AiSettings.LegacySiliconFlowVisionModel
+        };
+
+        Assert.True(settings.MigrateToCurrentModelProfile());
+
+        Assert.Equal(AiSettings.LegacySiliconFlowEmbeddingModel, settings.EmbeddingModel);
+        Assert.Equal(AiSettings.LegacySiliconFlowVisionModel, settings.VisionModel);
+        Assert.Equal(AiSettings.CurrentModelProfileVersion, settings.ModelProfileVersion);
+    }
+
+    [Fact]
+    public void ModelProfileMigrationDoesNotTouchLegacyModelsOnUnsafeEndpoints()
+    {
+        var settings = new AiSettings
+        {
+            ModelProfileVersion = 1,
+            UseUnifiedApi = true,
+            ApiBaseUrl = "http://api.siliconflow.cn/v1",
+            ChatModel = AiSettings.DefaultChatModel,
+            EmbeddingModel = AiSettings.LegacySiliconFlowEmbeddingModel,
+            VisionModel = AiSettings.LegacySiliconFlowVisionModel
+        };
+
+        Assert.True(settings.MigrateToCurrentModelProfile());
+
+        Assert.Equal(AiSettings.LegacySiliconFlowEmbeddingModel, settings.EmbeddingModel);
+        Assert.Equal(AiSettings.LegacySiliconFlowVisionModel, settings.VisionModel);
+        Assert.Equal(AiSettings.CurrentModelProfileVersion, settings.ModelProfileVersion);
+    }
+
     private static MultimodalImageRequest VisionRequest() => new()
     {
         ImageBytes = new byte[] { 1, 2, 3 },

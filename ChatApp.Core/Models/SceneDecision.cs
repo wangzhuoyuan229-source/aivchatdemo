@@ -17,3 +17,14 @@ public sealed record SceneDecision(
     string Reason,
     string Summary = "",
     string SceneName = "");
+
+/// <summary>
+/// A pending automatic-scene opening that the UI can present for user confirmation
+/// before any scene row is created.
+/// </summary>
+public sealed record SceneOpenProposal(
+    string Title,
+    string Message,
+    IReadOnlyList<string> EnteringRoleNames,
+    string Location,
+    string SceneName);

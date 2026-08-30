@@ -1,5 +1,6 @@
 using System.Text;
 using ChatApp.AI.Caching;
+using ChatApp.AI.Diagnostics;
 using ChatApp.Core.Models;
 using ChatApp.Core.Services;
 using ChatApp.Core.Settings;
@@ -47,10 +48,18 @@ public class ChatOrchestrator : IChatService
         _logger = logger;
     }
 
-    public async Task<Message> SendAsync(int conversationId, string userText, IProgress<string>? streamingProgress = null, CancellationToken ct = default)
+    public async Task<Message> SendAsync(
+        int conversationId,
+        string userText,
+        IProgress<string>? streamingProgress = null,
+        CancellationToken ct = default,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null)
     {
         if (string.IsNullOrWhiteSpace(userText))
             throw new ArgumentException("消息不能为空。", nameof(userText));
+
+        var telemetry = new ChatTurnTelemetry { Scope = "private" };
+        var turnStarted = ChatTurnTelemetry.StartTimestamp();
 
         var settings = await _config.LoadAsync(ct);
         if (string.IsNullOrWhiteSpace(settings.ApiKey) || string.IsNullOrWhiteSpace(settings.ChatModel))
@@ -93,10 +102,13 @@ public class ChatOrchestrator : IChatService
             var groupChat = _services.GetService<IGroupChatService>();
             if (sceneDirector is not null && sceneLifecycle is not null && groupChat is not null)
             {
+                var sceneDirectorStarted = ChatTurnTelemetry.StartTimestamp();
                 var decision = await sceneDirector.AnalyzePrivateAsync(conversation, role, userText, ct);
+                telemetry.SceneDirectorMs = ChatTurnTelemetry.ElapsedMs(sceneDirectorStarted);
                 if (decision.Action == SceneAction.Open)
                 {
                     var guests = new List<(int RoleId, SceneParticipantSource Source)>();
+                    var guestNames = new List<string>();
                     var unboundTemporaryRoleIds = new List<int>();
                     foreach (var id in decision.EnteringRoleIds)
                     {
@@ -105,54 +117,64 @@ public class ChatOrchestrator : IChatService
                             unboundTemporaryRoleIds.Add(guest.Id);
                         var explicitUserIntroduction = guest is not null &&
                             userText.Contains(guest.Name, StringComparison.OrdinalIgnoreCase);
+                        if (guest is not null)
+                            guestNames.Add(guest.Name);
                         guests.Add((id, explicitUserIntroduction
                             ? SceneParticipantSource.UserIntroduced
                             : SceneParticipantSource.AiIntroduced));
                     }
-                    Conversation scene;
-                    try
+
+                    var proposal = BuildSceneOpenProposal(
+                        guestNames, decision.Location, decision.SceneName, initial: true);
+                    var confirmed = confirmSceneOpenAsync is null ||
+                        await confirmSceneOpenAsync(proposal, ct);
+                    if (!confirmed)
                     {
-                        scene = await sceneLifecycle.OpenAsync(new SceneOpenRequest(
-                            conversation.Id,
-                            role.Id,
-                            guests,
-                            userMsg.Id,
+                        await DeleteUnboundTemporaryRolesAsync(unboundTemporaryRoleIds);
+                        decision = new SceneDecision(
+                            SceneAction.None,
+                            Array.Empty<int>(),
+                            Array.Empty<int>(),
+                            Array.Empty<int>(),
                             decision.Location,
-                            SceneName: decision.SceneName), ct);
+                            "用户拒绝进入临时场景");
                     }
-                    catch
+                    else
                     {
-                        foreach (var temporaryRoleId in unboundTemporaryRoleIds)
+                        Conversation scene;
+                        try
                         {
-                            try
-                            {
-                                await _roles.DeleteAsync(temporaryRoleId, CancellationToken.None);
-                            }
-                            catch (Exception cleanupError)
-                            {
-                                _logger.LogWarning(cleanupError,
-                                    "Failed to remove unbound temporary role {RoleId} after scene creation failed.",
-                                    temporaryRoleId);
-                            }
+                            scene = await sceneLifecycle.OpenAsync(new SceneOpenRequest(
+                                conversation.Id,
+                                role.Id,
+                                guests,
+                                userMsg.Id,
+                                decision.Location,
+                                SceneName: decision.SceneName), ct);
                         }
-                        throw;
+                        catch
+                        {
+                            await DeleteUnboundTemporaryRolesAsync(unboundTemporaryRoleIds);
+                            throw;
+                        }
+                        var groupTurn = await groupChat.SendAsync(
+                            scene.Id, userText, null, ct, decision.TargetRoleIds, persistUserMessage: false);
+                        var last = groupTurn.Messages.LastOrDefault() ?? new Message
+                        {
+                            ConversationId = scene.Id,
+                            RoleId = role.Id,
+                            Author = MessageAuthor.Assistant,
+                            Content = "（场景中的其他人已经加入对话。）"
+                        };
+                        last.NavigateToConversationId = scene.Id;
+                        telemetry.ResponseChars = last.Content.Length;
+                        return last;
                     }
-                    var groupTurn = await groupChat.SendAsync(
-                        scene.Id, userText, null, ct, decision.TargetRoleIds, persistUserMessage: false);
-                    var last = groupTurn.Messages.LastOrDefault() ?? new Message
-                    {
-                        ConversationId = scene.Id,
-                        RoleId = role.Id,
-                        Author = MessageAuthor.Assistant,
-                        Content = "（场景中的其他人已经加入对话。）"
-                    };
-                    last.NavigateToConversationId = scene.Id;
-                    return last;
                 }
             }
 
             var reply = await GenerateReplyAsync(
-                conversationId, role, settings, streamingProgress, ct, dialogueTurn, storySnapshot);
+                conversationId, role, settings, streamingProgress, ct, dialogueTurn, storySnapshot, telemetry);
             if (storyRuntime is not null && dialogueTurn is not null)
                 await storyRuntime.CompleteTurnAsync(dialogueTurn.Id, ct);
             await ProcessMemoryBestEffortAsync(conversationId, ct);
@@ -164,10 +186,18 @@ public class ChatOrchestrator : IChatService
                 await storyRuntime.AbandonTurnAsync(dialogueTurn.Id, CancellationToken.None);
             throw;
         }
+        finally
+        {
+            telemetry.TurnTotalMs = ChatTurnTelemetry.ElapsedMs(turnStarted);
+            telemetry.Log(_logger);
+        }
     }
 
     public async Task<Message> RegenerateAsync(int conversationId, IProgress<string>? streamingProgress = null, CancellationToken ct = default)
     {
+        var telemetry = new ChatTurnTelemetry { Scope = "private-regenerate" };
+        var turnStarted = ChatTurnTelemetry.StartTimestamp();
+
         var settings = await _config.LoadAsync(ct);
         if (string.IsNullOrWhiteSpace(settings.ApiKey) || string.IsNullOrWhiteSpace(settings.ChatModel))
             throw new InvalidOperationException("尚未配置 API Key 或聊天模型，请先打开设置。");
@@ -197,7 +227,7 @@ public class ChatOrchestrator : IChatService
         try
         {
             var reply = await GenerateReplyAsync(
-                conversationId, role, settings, streamingProgress, ct, dialogueTurn, storySnapshot);
+                conversationId, role, settings, streamingProgress, ct, dialogueTurn, storySnapshot, telemetry);
             if (storyRuntime is not null && dialogueTurn is not null)
                 await storyRuntime.CompleteTurnAsync(dialogueTurn.Id, ct);
             await ProcessMemoryBestEffortAsync(conversationId, ct);
@@ -208,6 +238,11 @@ public class ChatOrchestrator : IChatService
             if (storyRuntime is not null && dialogueTurn is not null)
                 await storyRuntime.AbandonTurnAsync(dialogueTurn.Id, CancellationToken.None);
             throw;
+        }
+        finally
+        {
+            telemetry.TurnTotalMs = ChatTurnTelemetry.ElapsedMs(turnStarted);
+            telemetry.Log(_logger);
         }
     }
 
@@ -233,8 +268,11 @@ public class ChatOrchestrator : IChatService
         IProgress<string>? streamingProgress,
         CancellationToken ct,
         DialogueTurn? dialogueTurn = null,
-        StoryRuntimeSnapshot? storySnapshot = null)
+        StoryRuntimeSnapshot? storySnapshot = null,
+        ChatTurnTelemetry? telemetry = null)
     {
+        telemetry ??= new ChatTurnTelemetry { Scope = "private-reply" };
+
         // 2. Short-term context and a context-aware retrieval query. The current
         // user message is already present in this window.
         var all = await _history.GetMessagesAsync(conversationId, settings.ContextWindowSize, ct);
@@ -242,13 +280,18 @@ public class ChatOrchestrator : IChatService
             ? all.Skip(all.Count - settings.ContextWindowSize).ToList()
             : all.ToList();
         var retrievalQuery = BuildRetrievalQuery(window);
+        var recentWindowMessageIds = window.Select(message => message.Id).ToHashSet();
 
         // 3-4. Memory and role-scoped knowledge are independent remote retrievals.
         // Run them concurrently so enabling both does not add their latencies.
-        var memoryTask = PrepareMemoryContextBestEffortAsync(
-            conversationId, role.Id, retrievalQuery, ct);
-        var knowledgeTask = RetrieveKnowledgeBestEffortAsync(
-            conversationId, role.Id, retrievalQuery, settings, ct);
+        var memoryTask = ChatTurnTelemetry.MeasureAsync(
+            () => PrepareMemoryContextBestEffortAsync(
+                conversationId, role.Id, retrievalQuery, ct, recentWindowMessageIds),
+            ms => telemetry.MemoryPrepareMs = ms);
+        var knowledgeTask = ChatTurnTelemetry.MeasureAsync(
+            () => RetrieveKnowledgeBestEffortAsync(
+                conversationId, role.Id, retrievalQuery, settings, ct),
+            ms => telemetry.KnowledgeRetrieveMs = ms);
         await Task.WhenAll(memoryTask, knowledgeTask);
         var memoryContext = await memoryTask;
         var knowledgeResult = await knowledgeTask;
@@ -258,34 +301,53 @@ public class ChatOrchestrator : IChatService
             role.Id, knowledgeResult.Status, knowledgeResult.Hits.Count, knowledgeResult.ImageHits.Count);
 
         // 5. Assemble ChatHistory (optional rolling summary replaces dropped history).
-        var kernel = KernelFactory.Build(settings);
-        var chat = kernel.GetRequiredService<IChatCompletionService>();
+        var contextBuildStarted = ChatTurnTelemetry.StartTimestamp();
+        var (kernel, chat) = ChatKernelProvider.Shared.GetRuntime(settings);
         var systemPrompt = BuildSystemPrompt(
             role,
             memoryContext.LongTermMemories,
             knowledgeResult,
             knowledgeResult.ImageHits,
             memoryContext.UnsummarizedContext,
-            BuildNarrativeContext(storySnapshot, dialogueTurn));
+            BuildNarrativeContext(storySnapshot, dialogueTurn),
+            settings.ResponseStyle);
         var skHistory = await BuildContextHistoryAsync(
             conversationId, role, settings, systemPrompt, chat, kernel, ct);
+        telemetry.ContextBuildMs = ChatTurnTelemetry.ElapsedMs(contextBuildStarted);
+        telemetry.PromptChars = systemPrompt.Length +
+            skHistory.Sum(message => message.Content?.Length ?? 0);
 
-        // 6. Stream completion.
+        // 6. Stream completion. Very short acknowledgements may temporarily use low
+        // thinking when the experimental auto-reduce switch is enabled.
+        var thinkingOverride = settings.AutoReduceThinkingForShortInput &&
+                               ShouldAutoReduceThinking(window, knowledgeResult.Status)
+            ? ChatThinkingEffort.Low
+            : (ChatThinkingEffort?)null;
         var execSettings = KernelFactory.CreateChatExecutionSettings(
             settings,
             settings.ChatTemperature,
-            topP: 1.0);
+            topP: 1.0,
+            thinkingEffortOverride: thinkingOverride);
 
+        var streamStarted = ChatTurnTelemetry.StartTimestamp();
+        var firstTokenRecorded = false;
         var sb = new StringBuilder();
         var visibleStream = new KnowledgeImageSelection.StreamFilter();
         await foreach (var chunk in chat.GetStreamingChatMessageContentsAsync(skHistory, execSettings, kernel, ct))
         {
+            if (!firstTokenRecorded)
+            {
+                telemetry.HttpFirstTokenMs = ChatTurnTelemetry.ElapsedMs(streamStarted);
+                firstTokenRecorded = true;
+            }
             var delta = chunk.Content;
             if (string.IsNullOrEmpty(delta)) continue;
             sb.Append(delta);
             var visible = visibleStream.Push(delta);
             if (visible.Length > 0) streamingProgress?.Report(visible);
         }
+        telemetry.StreamTotalMs = ChatTurnTelemetry.ElapsedMs(streamStarted);
+        telemetry.ResponseChars = sb.Length;
         var visibleTail = visibleStream.Complete();
         if (visibleTail.Length > 0) streamingProgress?.Report(visibleTail);
 
@@ -293,6 +355,8 @@ public class ChatOrchestrator : IChatService
         var reply = selection.Text;
         if (string.IsNullOrWhiteSpace(reply))
             reply = "（未收到模型回复，请检查网络或模型名称。）";
+        var suggestedReplies = await SuggestedReplyPostProcessor.EnsureAsync(
+            reply, selection.SuggestedReplies, settings, ct);
 
         var attachments = await _knowledge.CreateMessageAttachmentSnapshotsAsync(selection.DocumentIds, ct);
 
@@ -308,7 +372,7 @@ public class ChatOrchestrator : IChatService
             Author = MessageAuthor.Assistant,
             Content = reply,
             CitedDocumentIds = MessageCitations.Format(citedIds),
-            SuggestedReplies = MessageSuggestions.Format(selection.SuggestedReplies),
+            SuggestedReplies = MessageSuggestions.Format(suggestedReplies),
             SpeakerNameSnapshot = role.Name,
             SpeakerAvatarSnapshot = role.Avatar,
             DialogueTurnId = dialogueTurn?.Id,
@@ -346,11 +410,13 @@ public class ChatOrchestrator : IChatService
         int conversationId,
         int roleId,
         string retrievalQuery,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlySet<int>? recentWindowMessageIds = null)
     {
         try
         {
-            return await _memory.PrepareForReplyAsync(conversationId, roleId, retrievalQuery, ct);
+            return await _memory.PrepareForReplyAsync(
+                conversationId, roleId, retrievalQuery, recentWindowMessageIds, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -513,7 +579,7 @@ public class ChatOrchestrator : IChatService
         summaryHistory.AddUserMessage(prompt);
         var reply = await chat.GetChatMessageContentAsync(
             summaryHistory,
-            KernelFactory.CreateChatExecutionSettings(settings, temperature: 0.2, maxTokens: 260),
+            KernelFactory.CreateUtilityExecutionSettings(settings, temperature: 0.2, maxTokens: 260),
             kernel,
             ct);
         var summary = NormalizeSummary(reply.Content);
@@ -616,13 +682,13 @@ public class ChatOrchestrator : IChatService
                 preparedKnowledge,
                 preparedKnowledge.ImageHits,
                 preparedMemory.UnsummarizedContext,
-                BuildNarrativeContext(preparedStory, null));
+                BuildNarrativeContext(preparedStory, null),
+                settings.ResponseStyle);
             var skHistory = new ChatHistory(systemPrompt);
             skHistory.AddUserMessage(role.PromptTemplateVersion >= Role.CurrentPromptTemplateVersion
                 ? "现在开始本次对话。"
                 : "请用你的身份给我一个简短的开场问候。");
-            var kernel = KernelFactory.Build(settings);
-            var chat = kernel.GetRequiredService<IChatCompletionService>();
+            var (kernel, chat) = ChatKernelProvider.Shared.GetRuntime(settings);
             var sb = new StringBuilder();
             await foreach (var chunk in chat.GetStreamingChatMessageContentsAsync(
                 skHistory,
@@ -669,7 +735,8 @@ public class ChatOrchestrator : IChatService
         KnowledgeRetrievalResult knowledge,
         IReadOnlyList<KnowledgeImageHit>? imageCandidates = null,
         string unsummarizedContext = "",
-        string narrativeContext = "")
+        string narrativeContext = "",
+        ChatResponseStyle responseStyle = ChatResponseStyle.Immersive)
     {
         var sb = new StringBuilder();
 
@@ -828,6 +895,27 @@ public class ChatOrchestrator : IChatService
             "- 每个方向使用不超过 12 个汉字的模糊行动或态度，不写完整台词，不替用户确定内心、重大决定或不可逆结果；选项之间应有明显区别，并允许用户自行发挥。\n" +
             "- 例如可输出 [[suggested-reply:先去检查]][[suggested-reply:问清楚情况]][[suggested-reply:暂时观察]]。这些是不可见控制标记，不要在正文中解释、编号或复述。\n");
 
+        if (responseStyle == ChatResponseStyle.Concise)
+        {
+            sb.Append(
+                "\n[回复长度覆盖——用户已选择简洁模式]\n" +
+                "忽略上方关于 550—1000 字、6—10 段的长回复要求。本轮回复控制在 2—4 段、约 150—350 个中文字符以内。" +
+                "仍然要承接当前剧情、完成一个明确的推进点，但只写最必要的动作、对话和结果，不堆砌环境描写。\n");
+        }
+
+        sb.Append(
+            "\n[思考与输出节奏]\n" +
+            "- 简单寒暄、确认、日常问答和短动作直接回答，不要展开内部推理或长篇铺垫。\n" +
+            "- 只有当前剧情确实需要复杂决策、局势转折或多方反应时才展开较长的剧情回合。\n" +
+            "- 不得输出“正在思考”“我的推理过程”等内部内容。\n");
+
+        sb.Append(
+            "\n[参考回复强制规则——优先级高于角色模板和沉浸式指令]\n" +
+            "- 只要可见回复中向用户提出需要回答、选择、确认、邀请或征求意见的问题，就必须在全文末尾追加 2—3 个内部标记。\n" +
+            "- 标记格式只能是 [[suggested-reply:方向]]；每个方向不超过 12 个汉字，不能替用户做重大决定。\n" +
+            "- 禁止只提问而不追加标记。问题写在正文中间时，也要在最后补上标记。\n" +
+            "- 普通陈述、描写、命令和角色自顾自推进剧情时不要输出标记。\n");
+
         return sb.ToString();
     }
 
@@ -893,6 +981,59 @@ public class ChatOrchestrator : IChatService
                 ? Math.Max(0.18, settings.KnowledgeImageMinScore - 0.12)
                 : settings.KnowledgeImageMinScore
         };
+    }
+
+    internal static SceneOpenProposal BuildSceneOpenProposal(
+        IReadOnlyList<string> roleNames,
+        string location,
+        string sceneName,
+        bool initial)
+    {
+        var locationText = string.IsNullOrWhiteSpace(location) || location == "当前场景"
+            ? string.Empty
+            : $"地点：{location}";
+        var sceneText = string.IsNullOrWhiteSpace(sceneName)
+            ? string.Empty
+            : $"场景：{sceneName}";
+        var participantText = roleNames.Count == 0
+            ? "不引入新角色"
+            : $"参与者：{string.Join("、", roleNames)}";
+        var detail = string.Join("\n", new[] { sceneText, locationText, participantText }
+            .Where(text => text.Length > 0));
+        return new SceneOpenProposal(
+            initial ? "进入临时场景？" : "切换到新场景？",
+            $"检测到可能进入多人场景。\n{detail}\n\n是否进入？",
+            roleNames,
+            location,
+            sceneName);
+    }
+
+    private async Task DeleteUnboundTemporaryRolesAsync(IReadOnlyList<int> roleIds)
+    {
+        foreach (var roleId in roleIds)
+        {
+            try
+            {
+                await _roles.DeleteAsync(roleId, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to remove unbound temporary role {RoleId}.", roleId);
+            }
+        }
+    }
+
+    internal static bool ShouldAutoReduceThinking(
+        IReadOnlyList<Message> window,
+        KnowledgeRetrievalStatus knowledgeStatus)
+    {
+        if (knowledgeStatus == KnowledgeRetrievalStatus.Found) return false;
+        var lastUser = window.LastOrDefault(message => message.Author == MessageAuthor.User);
+        var text = lastUser?.Content.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (text.Length > 6) return false;
+        var normalized = text.Trim('。', '！', '？', '!', '?', '.', ' ');
+        return normalized.Length <= 4;
     }
 
     internal static bool IsAppearanceFocused(string query)

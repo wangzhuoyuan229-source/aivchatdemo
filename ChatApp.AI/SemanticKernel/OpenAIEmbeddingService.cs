@@ -1,10 +1,12 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using ChatApp.Core.Services;
 using ChatApp.Core.Settings;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.Connectors.OpenAI;
-using System.Net;
 
 namespace ChatApp.AI.SemanticKernel;
 
@@ -19,6 +21,7 @@ public class OpenAIEmbeddingService : IEmbeddingService
     private readonly ILogger<OpenAIEmbeddingService> _logger;
     private readonly SemaphoreSlim _requestGate = new(MaxConcurrentRequests, MaxConcurrentRequests);
     private readonly SemaphoreSlim _runtimeGate = new(1, 1);
+    private readonly EmbeddingQueryCache _queryCache = new();
     private string _runtimeSignature = string.Empty;
     private Kernel? _cachedKernel;
     private IEmbeddingGenerator<string, Embedding<float>>? _cachedService;
@@ -31,8 +34,19 @@ public class OpenAIEmbeddingService : IEmbeddingService
 
     public async Task<float[]> EmbedAsync(string text, CancellationToken ct = default)
     {
-        var results = await EmbedBatchAsync(new[] { text }, ct);
-        return results[0];
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            var empty = await EmbedBatchAsync(new[] { text }, ct);
+            return empty[0];
+        }
+
+        var settings = await _config.LoadAsync(ct);
+        var signature = BuildRuntimeSignature(settings);
+        var key = BuildSingleQueryKey(signature, text);
+        return await _queryCache.GetOrAddAsync(
+            key,
+            token => EmbedSingleUncachedAsync(text, token),
+            ct);
     }
 
     public async Task<IReadOnlyList<float[]>> EmbedBatchAsync(IReadOnlyList<string> texts, CancellationToken ct = default)
@@ -60,14 +74,17 @@ public class OpenAIEmbeddingService : IEmbeddingService
         return output;
     }
 
+    private async Task<float[]> EmbedSingleUncachedAsync(string text, CancellationToken ct)
+    {
+        var results = await EmbedBatchAsync(new[] { text }, ct);
+        return results[0];
+    }
+
     private async Task<IEmbeddingGenerator<string, Embedding<float>>> GetRuntimeAsync(
         AiSettings settings,
         CancellationToken ct)
     {
-        var signature = string.Join('\n',
-            settings.ResolveEmbeddingApiBaseUrl(),
-            settings.ResolveEmbeddingApiKey(),
-            settings.EmbeddingModel);
+        var signature = BuildRuntimeSignature(settings);
         await _runtimeGate.WaitAsync(ct);
         try
         {
@@ -142,6 +159,18 @@ public class OpenAIEmbeddingService : IEmbeddingService
                    operation.StatusCode is not null && (int)operation.StatusCode >= 500;
         return exception is HttpRequestException or TimeoutException ||
                exception is OperationCanceledException;
+    }
+
+    private static string BuildRuntimeSignature(AiSettings settings) => string.Join(
+        '\n',
+        settings.ResolveEmbeddingApiBaseUrl(),
+        settings.ResolveEmbeddingApiKey(),
+        settings.EmbeddingModel);
+
+    private static string BuildSingleQueryKey(string signature, string text)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(signature + '\n' + text));
+        return Convert.ToHexString(hash);
     }
 
     private static void EnsureEmbeddings(AiSettings settings)

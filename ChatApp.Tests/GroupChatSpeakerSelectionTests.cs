@@ -1,10 +1,55 @@
 using ChatApp.AI.SemanticKernel;
 using ChatApp.Core.Models;
+using ChatApp.Core.Settings;
 
 namespace ChatApp.Tests;
 
 public class GroupChatSpeakerSelectionTests
 {
+    [Fact]
+    public void AutoSceneWithDirectorTargetRolesSkipsSecondSpeakerDirectorCall()
+    {
+        var sceneDecision = new SceneDecision(
+            SceneAction.Continue,
+            Array.Empty<int>(),
+            Array.Empty<int>(),
+            [2],
+            "会议室",
+            "目标已明确");
+
+        Assert.False(GroupChatOrchestrator.ShouldCallSpeakerDirector(
+            ConversationOrigin.AutoScene, GroupChatMode.Hybrid, sceneDecision));
+    }
+
+    [Fact]
+    public void AutoSceneWithoutTargetRolesKeepsSpeakerDirectorCall()
+    {
+        var sceneDecision = new SceneDecision(
+            SceneAction.Continue,
+            Array.Empty<int>(),
+            Array.Empty<int>(),
+            Array.Empty<int>(),
+            "会议室",
+            "继续场景");
+
+        Assert.True(GroupChatOrchestrator.ShouldCallSpeakerDirector(
+            ConversationOrigin.AutoScene, GroupChatMode.Hybrid, sceneDecision));
+    }
+
+    [Fact]
+    public void ManualHybridAlwaysKeepsSpeakerDirectorCall()
+    {
+        Assert.True(GroupChatOrchestrator.ShouldCallSpeakerDirector(
+            ConversationOrigin.Manual, GroupChatMode.Hybrid, null));
+    }
+
+    [Fact]
+    public void RoundRobinNeverCallsSpeakerDirector()
+    {
+        Assert.False(GroupChatOrchestrator.ShouldCallSpeakerDirector(
+            ConversationOrigin.Manual, GroupChatMode.RoundRobin, null));
+    }
+
     [Fact]
     public void HybridSelectionFillsMissingSpeakerForTwoMemberGroup()
     {

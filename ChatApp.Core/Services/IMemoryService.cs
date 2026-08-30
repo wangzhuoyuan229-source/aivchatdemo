@@ -22,6 +22,19 @@ public interface IMemoryService
         string query,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Same as <see cref="PrepareForReplyAsync(int,int,string,CancellationToken)"/>,
+    /// except messages already present in the caller's recent chat window can be
+    /// excluded from the unsummarized context to avoid duplicated prompt content.
+    /// </summary>
+    Task<MemoryReplyContext> PrepareForReplyAsync(
+        int conversationId,
+        int roleId,
+        string query,
+        IReadOnlySet<int>? recentWindowMessageIds,
+        CancellationToken ct = default) =>
+        PrepareForReplyAsync(conversationId, roleId, query, ct);
+
     /// <summary>Returns pending role-scoped context without invoking embedding or a remote model.</summary>
     Task<string> GetUnsummarizedContextAsync(
         int conversationId,

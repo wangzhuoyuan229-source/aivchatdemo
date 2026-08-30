@@ -10,7 +10,7 @@ public class VisionProviderProfileTests
     [InlineData(VisionProviderPreset.AlibabaModelStudio, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-vl-flash", MultimodalApiProtocol.ChatCompletions)]
     [InlineData(VisionProviderPreset.Zhipu, "https://open.bigmodel.cn/api/paas/v4", "glm-4.6v-flash", MultimodalApiProtocol.ChatCompletions)]
     [InlineData(VisionProviderPreset.VolcengineArk, "https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2-0-lite-260215", MultimodalApiProtocol.Responses)]
-    [InlineData(VisionProviderPreset.SiliconFlow, "https://api.siliconflow.cn/v1", "Qwen/Qwen3-VL-32B-Instruct", MultimodalApiProtocol.ChatCompletions)]
+    [InlineData(VisionProviderPreset.SiliconFlow, "https://api.siliconflow.cn/v1", "Qwen/Qwen3-VL-8B-Instruct", MultimodalApiProtocol.ChatCompletions)]
     public void PresetHasExpectedEditableDefaults(
         VisionProviderPreset preset,
         string baseUrl,

@@ -10,8 +10,15 @@ namespace ChatApp.Core.Services;
 public interface IChatService
 {
     /// <summary>Sends user text and returns the assistant's final message.
-    /// Streaming deltas are reported via <paramref name="streamingProgress"/>.</summary>
-    Task<Message> SendAsync(int conversationId, string userText, IProgress<string>? streamingProgress = null, CancellationToken ct = default);
+    /// Streaming deltas are reported via <paramref name="streamingProgress"/>.
+    /// <paramref name="confirmSceneOpenAsync"/> is invoked before an automatic scene is created;
+    /// null preserves the legacy automatic-open behavior for callers without a UI.</summary>
+    Task<Message> SendAsync(
+        int conversationId,
+        string userText,
+        IProgress<string>? streamingProgress = null,
+        CancellationToken ct = default,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null);
 
     /// <summary>
     /// Regenerates the latest assistant reply: the previous assistant message is deleted

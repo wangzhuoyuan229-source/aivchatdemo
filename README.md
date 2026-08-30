@@ -2,7 +2,7 @@
 
 > .NET 8 + Avalonia 跨平台桌面应用 | Semantic Kernel AI 引擎 | EF Core + SQLite 持久化
 
-当前版本：**v1.4.3** · [更新日志](CHANGELOG.md)
+当前版本：**v1.4.5** · [更新日志](CHANGELOG.md)
 
 ## 项目概述
 
@@ -10,30 +10,65 @@ ChatApp 是一款支持 macOS 与 Windows 的桌面 AI 角色扮演聊天应用�
 
 ## 模型接入策略
 
-默认服务为 SiliconFlow 统一API，默认聊天模型为 `deepseek-ai/DeepSeek-V4-Flash`（`BAAI/bge-m3` + `Qwen/Qwen3-VL-32B-Instruct`）。设置页仍允许接入其他
+默认服务为 SiliconFlow 统一API，默认聊天模型为 `deepseek-ai/DeepSeek-V4-Flash`（`Qwen/Qwen3-Embedding-0.6B` + `Qwen/Qwen3-VL-8B-Instruct`）。设置页仍允许接入其他
 OpenAI 兼容的远程 HTTPS API；localhost、回环地址、私有网络地址和普通 HTTP 地址
 会在界面、持久化与运行时三层被拒绝。仓库中的 LoRA 训练材料仅保留用于离线研究和
 评测，不再接入桌面应用；详情见 [training/README.md](training/README.md)。
 
 设置页提供“统一 API 模式”开关：开启后聊天、Embedding 与多模态识图共用同一个
 端点和 API Key（适合 SiliconFlow 等聚合平台），通过“统一 API 预设”一键选择三模型
-（SiliconFlow 推荐 `deepseek-ai/DeepSeek-V4-Flash + BAAI/bge-m3 + Qwen3-VL`，阿里百炼 `qwen-plus + text-embedding-v4 + qwen3-vl-flash`，OpenAI `gpt-4o-mini`）；
+（SiliconFlow 推荐 `deepseek-ai/DeepSeek-V4-Flash + Qwen/Qwen3-Embedding-0.6B + Qwen/Qwen3-VL-8B-Instruct`，阿里百炼 `qwen-plus + text-embedding-v4 + qwen3-vl-flash`，OpenAI `gpt-4o-mini`）；
 预设内单独模型选择自动禁用，`自定义` 预设除外；关闭时保留三路独立端点与密钥，两种模式可随时切换。
+
+设置页提供“回复长度风格”和“思考强度”两个速度选项：默认分别为“沉浸式”
+（每轮 6—10 段、约 550—1000 字）和“高”（DeepSeek 高思考模式）；需要更快的
+首 token 或更短的输出时，可切换为“简洁”（约 150—350 字）以及中/低/关闭思考强度。
+场景导演、群聊选角和记忆摘要等内部辅助调用始终使用低思考参数，不受主回复设置影响。
+“简单回复自动降低思考（实验）”可在短确认时临时降低思考；“应用推荐三路独立配置”
+可一键填入 SiliconFlow 聊天 + 阿里百炼 `text-embedding-v4` + 阿里百炼 `qwen3-vl-flash`。
+
+升级时，仍停留在旧 SiliconFlow 推荐组合（`BAAI/bge-m3` + `Qwen/Qwen3-VL-32B-Instruct`）
+的统一 API 配置会自动切换到上述新默认；由于 Embedding 模型变化，应用会删除旧向量，
+并在启动后后台可断点重建知识库与共享记忆索引。自定义模型配置不会被覆盖，只记录
+配置版本。
+
+## 性能优化说明（Unreleased）
+
+本版本针对远程 API 对话的首 token 与总耗时做了系统优化，主要手段：
+- 复用 Kernel/HttpClient 连接，避免每轮重复建连；
+- 普通无场景私聊跳过场景导演模型调用；明确角色入场/地点转换直接走宽口径规则，创建场景前弹窗确认；
+- 内部辅助任务（场景导演、选角、记忆摘要）使用低思考参数；
+- 自动场景已有目标角色时不再重复选角；
+- 记忆与知识检索共用同一查询 Embedding；
+- 未总结上下文与最近消息窗口去重；
+- 记忆服务仅在确有批次时创建摘要运行时；
+- 头像人脸定位结果缓存到本地 `avatar-face-cache.json`，重复匹配不调用视觉 API；
+- 参考回复标记解析兼容更多模型写法，并在群聊中保留提问角色的参考回答；模型漏标时由后处理器确定性兜底；
+- 旧 Embedding 模型升级后，知识库与共享记忆向量在后台断点重建，不阻塞应用启动。
+
+真实 API 中位数对比（默认沉浸式 + 高思考）：
+- 普通私聊首 token：约 28.5 秒 → 10.1 秒；
+- 普通私聊整轮：约 32.9 秒 → 14.1 秒；
+- 无场景导演判断：约 24.0 秒 → 0.02 秒；
+- live 完整临时角色场景：约 8 分 38 秒 → 1 分 42 秒；
+- 可选“简洁 + 关闭思考”整轮约 7.2 秒。
+
+注：以上为小样本真实 API 测量，供应商与网络波动较大，实际数值可能浮动。
 
 图片知识默认使用另一套完全独立的多模态 API 配置。内置阿里云百炼
 (`qwen3-vl-flash`)、智谱 (`glm-4.6v-flash`)、火山方舟 Responses API
 (`doubao-seed-2-0-lite-260215`) 和 SiliconFlow
-(`Qwen/Qwen3-VL-32B-Instruct`) 预设，也可填写自定义 Chat Completions 或
+(`Qwen/Qwen3-VL-8B-Instruct`) 预设，也可填写自定义 Chat Completions 或
 Responses 兼容服务。多模态 API 只在导入图片和“重新识图”时调用，聊天回复阶段仍使用
 现有聊天模型和已保存的图片描述，不产生额外视觉调用。
 
 ## macOS Release 使用说明
 
-当前正式版为 [v1.4.3](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/tag/v1.4.3)，适用于 Apple Silicon（M1/M2/M3/M4 等 arm64）Mac，要求 macOS 12 或更高版本。安装包已包含 .NET 运行时，普通用户不需要另外安装 .NET SDK。
+当前正式版为 [v1.4.5](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/tag/v1.4.5)，适用于 Apple Silicon（M1/M2/M3/M4 等 arm64）Mac，要求 macOS 12 或更高版本。安装包已包含 .NET 运行时，普通用户不需要另外安装 .NET SDK。
 
 ### 下载与安装
 
-1. 下载 [ChatApp-macOS-arm64.zip](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/download/v1.4.3/ChatApp-macOS-arm64.zip)。
+1. 下载 [ChatApp-macOS-arm64.zip](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/download/v1.4.5/ChatApp-macOS-arm64.zip)。
 2. 双击 ZIP 文件解压，得到 `ChatApp.app`。
 3. 将 `ChatApp.app` 拖入“应用程序（Applications）”文件夹。
 4. 首次启动时，在 Finder 中右键 `ChatApp.app`，选择“打开”，然后在系统提示中再次选择“打开”。后续可正常双击启动。
@@ -54,10 +89,10 @@ open /Applications/ChatApp.app
 shasum -a 256 ~/Downloads/ChatApp-macOS-arm64.zip
 ```
 
-v1.4.3 的 SHA-256：
+v1.4.5 的 SHA-256：
 
 ```text
-ae8dadb04d407ecd60b14a9f8ca1e400b39b07bf8e6da4e3ae667c22fccef2e1
+ad5c6915a422790e3e872fca05b795d6e893b46a2a790ba8780174e438ba71ae
 ```
 
 ### 首次配置
@@ -617,4 +652,4 @@ dotnet run --project ChatApp.UI
 
 ---
 
-> 文档更新日期：2026-08-30 | 项目版本：v1.4.3
+> 文档更新日期：2026-08-31 | 项目版本：v1.4.5

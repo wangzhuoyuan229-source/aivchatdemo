@@ -26,7 +26,7 @@ public static class VisionProviderProfiles
         VisionProviderPreset.VolcengineArk =>
             ("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2-0-lite-260215", MultimodalApiProtocol.Responses),
         VisionProviderPreset.SiliconFlow =>
-            ("https://api.siliconflow.cn/v1", "Qwen/Qwen3-VL-32B-Instruct", MultimodalApiProtocol.ChatCompletions),
+            ("https://api.siliconflow.cn/v1", AiSettings.DefaultVisionModel, MultimodalApiProtocol.ChatCompletions),
         _ => (string.Empty, string.Empty, MultimodalApiProtocol.ChatCompletions)
     };
 }

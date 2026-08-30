@@ -636,6 +636,76 @@ public sealed class SceneLifecycleTests
     }
 
     [Fact]
+    public async Task KnowledgeMeetingNodeRecoversSingleCandidateWithoutDirectorModel()
+    {
+        var path = NewPath();
+        try
+        {
+            var factory = new Factory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Roles.Add(new Role { Name = "凯尔希", UserPersona = "博士" });
+                db.KnowledgeGroups.Add(new KnowledgeGroup { Name = "罗德岛设定" });
+                await db.SaveChangesAsync();
+                db.RoleKnowledgeGroups.Add(new RoleKnowledgeGroup { RoleId = 1, KnowledgeGroupId = 1 });
+                db.KnowledgeDocuments.Add(new KnowledgeDocument
+                {
+                    Id = 1,
+                    GroupId = 1,
+                    Title = "阿米娅角色资料",
+                    FileName = "阿米娅.md",
+                    FileType = "md"
+                });
+                db.KnowledgeChunks.Add(new KnowledgeChunk
+                {
+                    DocumentId = 1,
+                    ChunkIndex = 0,
+                    ExternalId = "knowledge:1:0",
+                    Content = "阿米娅是行动会议的负责人，会提前抵达会议室准备任务地图，并向博士汇报早会安排。"
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var parent = await history.CreateConversationAsync(1, "凯尔希私聊");
+            var roles = new RoleService(factory, NullLogger<RoleService>.Instance);
+            var vectors = new SqliteVectorStore(NullLogger<SqliteVectorStore>.Instance, $"Data Source={path};Pooling=False");
+            var knowledge = new KnowledgeService(factory, new ZeroEmbeddingService(), vectors,
+                NullLogger<KnowledgeService>.Instance);
+            await vectors.UpsertAsync(new VectorRecord
+            {
+                Id = "knowledge:1:0",
+                Scope = "knowledge",
+                Content = "阿米娅是行动会议的负责人，会提前抵达会议室准备任务地图，并向博士汇报早会安排。",
+                Embedding = new[] { 1f, 0f },
+                Metadata = new() { ["documentId"] = "1", ["index"] = "0" }
+            });
+            var director = new SceneDirectorService(
+                new FixedConfigurationService(new AiSettings { EnableKnowledgeBase = true, KnowledgeMinScore = 0 }),
+                history,
+                roles,
+                knowledge,
+                NullLogger<SceneDirectorService>.Instance);
+
+            // No API key: the model path returns null and the deterministic
+            // single-candidate knowledge recovery must still open the meeting scene.
+            var decision = await director.AnalyzePrivateAsync(
+                parent,
+                (await roles.GetAsync(1))!,
+                "（出门开早会）");
+
+            Assert.Equal(SceneAction.Open, decision.Action);
+            var hidden = Assert.Single(await roles.GetAllIncludingHiddenAsync(), role => role.IsHiddenSceneRole);
+            Assert.Equal("阿米娅", hidden.Name);
+            Assert.Equal(new[] { hidden.Id }, decision.EnteringRoleIds);
+            Assert.Equal(new[] { hidden.Id }, decision.TargetRoleIds);
+            Assert.Equal("会议室", decision.Location);
+        }
+        finally { Delete(path); }
+    }
+
+    [Fact]
     public async Task UnmarkedKnowledgeNameDoesNotCreateRoleButExplicitLocationStillOpensScene()
     {
         var path = NewPath();
@@ -850,7 +920,8 @@ public sealed class SceneLifecycleTests
             IProgress<GroupChatEvent>? progress = null,
             CancellationToken ct = default,
             IReadOnlyList<int>? mentionedRoleIds = null,
-            bool persistUserMessage = true)
+            bool persistUserMessage = true,
+            Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null)
         {
             CallCount++;
             var members = await history.GetMembersAsync(conversationId, ct);

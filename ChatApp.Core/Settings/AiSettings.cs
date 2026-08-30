@@ -1,17 +1,43 @@
 namespace ChatApp.Core.Settings;
 
+public enum ChatResponseStyle
+{
+    Immersive = 0,
+    Concise = 1
+}
+
+public enum ChatThinkingEffort
+{
+    High = 0,
+    Medium = 1,
+    Low = 2,
+    Off = 3
+}
+
 /// <summary>User-configured AI service parameters (BYOK model).</summary>
 public class AiSettings
 {
+    public const int CurrentModelProfileVersion = 2;
+
+    public const string LegacySiliconFlowEmbeddingModel = "BAAI/bge-m3";
+
+    public const string LegacySiliconFlowVisionModel = "Qwen/Qwen3-VL-32B-Instruct";
+
     public const string DefaultApiBaseUrl = RemoteApiEndpointPolicy.DefaultBaseUrl;
 
     public const string DefaultChatModel = "deepseek-ai/DeepSeek-V4-Flash";
 
     public const string DeepSeekOfficialChatModel = "deepseek-v4-flash";
 
-    public const string DefaultEmbeddingModel = "BAAI/bge-m3";
+    public const string DefaultEmbeddingModel = "Qwen/Qwen3-Embedding-0.6B";
 
-    public const string DefaultVisionModel = "Qwen/Qwen3-VL-32B-Instruct";
+    public const string DefaultVisionModel = "Qwen/Qwen3-VL-8B-Instruct";
+
+    /// <summary>
+    /// Version of the application-managed recommended model tuple. Existing JSON
+    /// without this field is treated as version 1 by the persistence migration.
+    /// </summary>
+    public int ModelProfileVersion { get; set; } = CurrentModelProfileVersion;
 
     public string ApiBaseUrl { get; set; } = DefaultApiBaseUrl;
 
@@ -99,6 +125,15 @@ public class AiSettings
 
     /// <summary>Sampling temperature used for private and group role replies.</summary>
     public double ChatTemperature { get; set; } = 0.65;
+
+    /// <summary>Reply length guidance. Immersive keeps the existing long-form role-play style.</summary>
+    public ChatResponseStyle ResponseStyle { get; set; } = ChatResponseStyle.Immersive;
+
+    /// <summary>Reasoning effort for the main role-play model. Default High preserves existing quality.</summary>
+    public ChatThinkingEffort ThinkingEffort { get; set; } = ChatThinkingEffort.High;
+
+    /// <summary>When enabled, very short acknowledgements temporarily use low thinking.</summary>
+    public bool AutoReduceThinkingForShortInput { get; set; } = false;
 
     // P2
     public bool EnableVoice { get; set; } = false;
@@ -197,7 +232,10 @@ public class AiSettings
         var isSiliconUnified = UseUnifiedApi &&
                                !string.IsNullOrWhiteSpace(ApiBaseUrl) &&
                                ApiBaseUrl.Contains("siliconflow.cn", StringComparison.OrdinalIgnoreCase);
-        if (isAlibabaVision && (isSiliconUnified || string.IsNullOrWhiteSpace(VisionApiKey)))
+        // Only migrate Alibaba vision IDs when the user is explicitly unified on
+        // SiliconFlow. Independent Alibaba presets, including a blank key waiting to
+        // be filled, must remain on Alibaba.
+        if (isAlibabaVision && isSiliconUnified)
         {
             // Only migrate slash-less Alibaba IDs to the slash-prefixed SiliconFlow ID
             if (!VisionModel.Contains('/'))
@@ -215,16 +253,6 @@ public class AiSettings
                 VisionApiBaseUrl = silicon.baseUrl;
                 changed = true;
             }
-        }
-        else if (VisionProviderPreset == VisionProviderPreset.AlibabaModelStudio &&
-            string.IsNullOrWhiteSpace(VisionApiKey) &&
-            VisionModel == alibabaModel)
-        {
-            VisionProviderPreset = VisionProviderPreset.SiliconFlow;
-            VisionProtocol = silicon.protocol;
-            VisionApiBaseUrl = silicon.baseUrl;
-            VisionModel = silicon.model;
-            changed = true;
         }
 
         if (!string.IsNullOrWhiteSpace(EmbeddingApiBaseUrl))
@@ -278,5 +306,37 @@ public class AiSettings
         }
 
         return changed;
+    }
+
+    /// <summary>
+    /// Upgrades only the exact legacy SiliconFlow recommendation. Custom provider
+    /// combinations are version-stamped but otherwise preserved.
+    /// </summary>
+    public bool MigrateToCurrentModelProfile()
+    {
+        if (ModelProfileVersion >= CurrentModelProfileVersion) return false;
+
+        var isLegacySiliconFlowRecommendation = UseUnifiedApi &&
+            RemoteApiEndpointPolicy.TryNormalizeHostedApi(ApiBaseUrl, out var endpoint, out _) &&
+            endpoint.Host.EndsWith("siliconflow.cn", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(ChatModel?.Trim(), DefaultChatModel, StringComparison.OrdinalIgnoreCase);
+
+        if (isLegacySiliconFlowRecommendation &&
+            string.Equals(EmbeddingModel?.Trim(), LegacySiliconFlowEmbeddingModel, StringComparison.OrdinalIgnoreCase))
+        {
+            EmbeddingModel = DefaultEmbeddingModel;
+        }
+
+        if (isLegacySiliconFlowRecommendation &&
+            string.Equals(VisionModel?.Trim(), LegacySiliconFlowVisionModel, StringComparison.OrdinalIgnoreCase))
+        {
+            VisionProviderPreset = VisionProviderPreset.SiliconFlow;
+            VisionProtocol = MultimodalApiProtocol.ChatCompletions;
+            VisionApiBaseUrl = VisionProviderProfiles.Get(VisionProviderPreset.SiliconFlow).baseUrl;
+            VisionModel = DefaultVisionModel;
+        }
+
+        ModelProfileVersion = CurrentModelProfileVersion;
+        return true;
     }
 }

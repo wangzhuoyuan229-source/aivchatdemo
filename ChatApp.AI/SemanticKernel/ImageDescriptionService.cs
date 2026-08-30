@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ChatApp.Core.Models;
 using ChatApp.Core.Security;
 using ChatApp.Core.Services;
@@ -16,17 +17,22 @@ public sealed class ImageDescriptionService : IImageDescriptionService
     private readonly IConfigurationService _configuration;
     private readonly IMultimodalClient _client;
     private readonly ILogger<ImageDescriptionService> _logger;
+    private readonly IFaceRegionCache? _faceRegionCache;
     private readonly ConcurrentDictionary<int, SemaphoreSlim> _gates = new();
     private readonly SemaphoreSlim _absoluteGate = new(3, 3);
+    private readonly ConcurrentDictionary<string, Lazy<Task<ImageFaceRegion?>>> _faceInflight =
+        new(StringComparer.Ordinal);
 
     public ImageDescriptionService(
         IConfigurationService configuration,
         IMultimodalClient client,
-        ILogger<ImageDescriptionService> logger)
+        ILogger<ImageDescriptionService> logger,
+        IFaceRegionCache? faceRegionCache = null)
     {
         _configuration = configuration;
         _client = client;
         _logger = logger;
+        _faceRegionCache = faceRegionCache;
     }
 
     public async Task<ImageDescriptionResult> DescribeAsync(
@@ -127,6 +133,63 @@ public sealed class ImageDescriptionService : IImageDescriptionService
             string.IsNullOrWhiteSpace(settings.VisionModel))
             return null;
 
+        if (!File.Exists(imagePath)) return null;
+        var cacheKey = BuildFaceRegionCacheKey(imagePath, subjectHint, settings);
+
+        if (_faceRegionCache is not null)
+        {
+            try
+            {
+                var cached = await _faceRegionCache.TryGetAsync(cacheKey, ct);
+                if (cached.IsHit) return cached.Region;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Face region cache read failed; continuing with remote vision.");
+            }
+        }
+
+        var inflightKey = BuildInflightKey(cacheKey);
+        var lazy = _faceInflight.GetOrAdd(
+            inflightKey,
+            static (key, state) => new Lazy<Task<ImageFaceRegion?>>(
+                () => state.service.LocatePrimaryFaceUncachedAsync(
+                    state.imagePath,
+                    state.subjectHint,
+                    state.settings,
+                    state.cacheKey,
+                    state.ct),
+                LazyThreadSafetyMode.ExecutionAndPublication),
+            (service: this, imagePath, subjectHint, settings, cacheKey, ct));
+
+        try
+        {
+            return await lazy.Value.WaitAsync(ct);
+        }
+        catch
+        {
+            if (lazy.IsValueCreated && lazy.Value.IsCompleted)
+                _faceInflight.TryRemove(new KeyValuePair<string, Lazy<Task<ImageFaceRegion?>>>(inflightKey, lazy));
+            throw;
+        }
+        finally
+        {
+            if (lazy.IsValueCreated && lazy.Value.IsCompleted)
+                _faceInflight.TryRemove(new KeyValuePair<string, Lazy<Task<ImageFaceRegion?>>>(inflightKey, lazy));
+        }
+    }
+
+    private async Task<ImageFaceRegion?> LocatePrimaryFaceUncachedAsync(
+        string imagePath,
+        string subjectHint,
+        AiSettings settings,
+        FaceRegionCacheKey cacheKey,
+        CancellationToken ct)
+    {
         var concurrency = Math.Clamp(settings.VisionMaxConcurrency, 1, 3);
         var gate = _gates.GetOrAdd(concurrency, value => new SemaphoreSlim(value, value));
         await gate.WaitAsync(ct);
@@ -149,7 +212,13 @@ public sealed class ImageDescriptionService : IImageDescriptionService
                 MimeType = "image/jpeg",
                 Prompt = BuildFaceLocationPrompt(subjectHint)
             }, ct);
-            return ParseFaceRegion(raw);
+            var region = ParseFaceRegion(raw);
+            // V1: only confirmed face boxes are cached. Provider outages, malformed
+            // output and explicit found=false are treated as transient and never
+            // poison the cache; callers fall back to the deterministic crop.
+            if (region is not null)
+                await CacheFaceRegionAsync(cacheKey, region, ct);
+            return region;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -168,6 +237,50 @@ public sealed class ImageDescriptionService : IImageDescriptionService
             gate.Release();
         }
     }
+
+    private async Task CacheFaceRegionAsync(
+        FaceRegionCacheKey key,
+        ImageFaceRegion? region,
+        CancellationToken ct)
+    {
+        if (_faceRegionCache is null) return;
+        try
+        {
+            await _faceRegionCache.SetAsync(key, region, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Face region cache write failed.");
+        }
+    }
+
+    private static FaceRegionCacheKey BuildFaceRegionCacheKey(
+        string imagePath,
+        string subjectHint,
+        AiSettings settings)
+    {
+        var info = new FileInfo(imagePath);
+        return new FaceRegionCacheKey(
+            Path.GetFullPath(imagePath),
+            info.Length,
+            info.LastWriteTimeUtc,
+            settings.ResolveVisionApiBaseUrl().Trim(),
+            settings.VisionModel.Trim(),
+            subjectHint?.Trim() ?? string.Empty);
+    }
+
+    private static string BuildInflightKey(FaceRegionCacheKey key) => string.Join(
+        '\n',
+        key.SourcePath,
+        key.FileSize,
+        key.LastWriteTimeUtc.Ticks,
+        key.VisionApiBaseUrl,
+        key.VisionModel,
+        key.SubjectHint);
 
     public async Task<VisionConnectionTestResult> TestConnectionAsync(CancellationToken ct = default)
     {
@@ -332,15 +445,56 @@ public sealed class ImageDescriptionService : IImageDescriptionService
     internal static ImageFaceRegion? ParseFaceRegion(string raw)
     {
         var text = raw.Trim();
+        var candidates = new List<string>();
         var start = text.IndexOf('{');
         var end = text.LastIndexOf('}');
-        if (start < 0 || end <= start) throw new InvalidDataException("人脸定位响应不是有效 JSON。");
+        if (start >= 0 && end > start)
+            candidates.Add(text[start..(end + 1)]);
 
-        using var json = JsonDocument.Parse(text[start..(end + 1)]);
-        var root = json.RootElement;
-        if (root.TryGetProperty("found", out var found) && found.ValueKind == JsonValueKind.False)
-            return null;
-        if (!root.TryGetProperty("box", out var box) || box.ValueKind != JsonValueKind.Array || box.GetArrayLength() != 4)
+        // V3 tolerance: if prose or fences surround the JSON, extract the smallest
+        // object that contains a "box" array.
+        var match = Regex.Match(
+            text,
+            @"\{[^{}]*""box""\s*:\s*\[[^\]]*\][^{}]*\}",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (match.Success)
+            candidates.Add(match.Value);
+
+        foreach (var candidate in candidates.Distinct(StringComparer.Ordinal))
+        {
+            try
+            {
+                return ParseFaceRegionObject(candidate);
+            }
+            catch (JsonException)
+            {
+                // Try the next candidate.
+            }
+            catch (InvalidDataException)
+            {
+                // Try the next candidate.
+            }
+        }
+
+        throw new InvalidDataException("人脸定位响应不是包含 box 的有效 JSON。");
+    }
+
+    private static ImageFaceRegion? ParseFaceRegionObject(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.TryGetProperty("found", out var found))
+        {
+            if (found.ValueKind == JsonValueKind.False) return null;
+            if (found.ValueKind == JsonValueKind.String &&
+                bool.TryParse(found.GetString(), out var foundBool) &&
+                !foundBool)
+                return null;
+        }
+
+        if (!root.TryGetProperty("box", out var box) ||
+            box.ValueKind != JsonValueKind.Array ||
+            box.GetArrayLength() != 4)
             throw new InvalidDataException("人脸定位响应缺少四元素 box。");
 
         var values = box.EnumerateArray().Select(ReadCoordinate).ToArray();

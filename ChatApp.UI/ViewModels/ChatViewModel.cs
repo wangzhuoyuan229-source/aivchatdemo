@@ -29,6 +29,7 @@ public partial class ChatViewModel : ViewModelBase
     private readonly Dictionary<int, ChatBubbleViewModel> _activeBubbles = new();
     /// <summary>Cached document titles for citation tags (documentId → title).</summary>
     private readonly Dictionary<int, string> _citationTitles = new();
+    private Message? _lastGroupSuggestionMessage;
 
     [ObservableProperty] private Conversation? _conversation;
     [ObservableProperty] private Role? _role;
@@ -114,6 +115,7 @@ public partial class ChatViewModel : ViewModelBase
         GroupMemberAvatars.Clear();
         _groupMembers.Clear();
         _activeBubbles.Clear();
+        _lastGroupSuggestionMessage = null;
         Role = await _roles.GetAsync(conv.RoleId ?? 0);
         Title = Role is null ? conv.Title : Role.Name;
         ConversationAvatar = Role?.Avatar ?? "🤖";
@@ -166,6 +168,7 @@ public partial class ChatViewModel : ViewModelBase
         GroupMemberAvatars.Clear();
         _groupMembers.Clear();
         _activeBubbles.Clear();
+        _lastGroupSuggestionMessage = null;
         IsEditingMessage = false;
 
         var members = await _history.GetMembersAsync(conversationId);
@@ -202,6 +205,7 @@ public partial class ChatViewModel : ViewModelBase
         GroupMemberAvatars.Clear();
         _groupMembers.Clear();
         _activeBubbles.Clear();
+        _lastGroupSuggestionMessage = null;
         Messages.Clear();
         SetSuggestedReplies(null);
         Title = "对话";
@@ -347,7 +351,8 @@ public partial class ChatViewModel : ViewModelBase
 
         try
         {
-            var final = await _chat.SendAsync(Conversation.Id, text, progress, _cts.Token);
+            var final = await _chat.SendAsync(
+                Conversation.Id, text, progress, _cts.Token, ConfirmSceneOpenAsync);
             if (final.NavigateToConversationId is int sceneConversationId)
             {
                 await _navigation.OpenConversationAsync(sceneConversationId);
@@ -380,6 +385,9 @@ public partial class ChatViewModel : ViewModelBase
         }
     }
 
+    private Task<bool> ConfirmSceneOpenAsync(SceneOpenProposal proposal, CancellationToken ct) =>
+        _dialogs.ConfirmAsync(proposal.Message, proposal.Title);
+
     /// <summary>Group-chat send: one user bubble, then N streaming speaker bubbles driven by events.</summary>
     private async Task SendGroupAsync(string text, IReadOnlyList<int>? mentionedRoleIds = null)
     {
@@ -393,7 +401,14 @@ public partial class ChatViewModel : ViewModelBase
 
         try
         {
-            var result = await _groupChat.SendAsync(Conversation!.Id, text, progress, _cts.Token, mentionedRoleIds);
+            var result = await _groupChat.SendAsync(
+                Conversation!.Id,
+                text,
+                progress,
+                _cts.Token,
+                mentionedRoleIds,
+                persistUserMessage: true,
+                confirmSceneOpenAsync: ConfirmSceneOpenAsync);
             if (result.NavigateToConversationId is int targetConversationId)
                 await _navigation.OpenConversationAsync(targetConversationId);
         }
@@ -406,6 +421,7 @@ public partial class ChatViewModel : ViewModelBase
                 b.IsStreaming = false;
             }
             _activeBubbles.Clear();
+        _lastGroupSuggestionMessage = null;
         }
         catch (Exception ex)
         {
@@ -417,6 +433,7 @@ public partial class ChatViewModel : ViewModelBase
             // Safety net: ensure no bubble is left streaming if events were missed.
             foreach (var b in _activeBubbles.Values) b.IsStreaming = false;
             _activeBubbles.Clear();
+        _lastGroupSuggestionMessage = null;
             IsSending = false;
             StatusText = string.Empty;
             _cts?.Dispose();
@@ -460,7 +477,9 @@ public partial class ChatViewModel : ViewModelBase
                     fb.Content = finished.FinalMessage.Content;
                     fb.SetAttachments(finished.FinalMessage.Attachments);
                     _ = SetCitationsAsync(fb, finished.FinalMessage);
-                    SetSuggestedReplies(finished.FinalMessage);
+                    if (finished.FinalMessage.GetSuggestedReplyList().Count > 0)
+                        _lastGroupSuggestionMessage = finished.FinalMessage;
+                    SetSuggestedReplies(_lastGroupSuggestionMessage);
                     fb.IsStreaming = false;
                     _activeBubbles.Remove(finished.RoleId);
                     RequestScrollToLatest();

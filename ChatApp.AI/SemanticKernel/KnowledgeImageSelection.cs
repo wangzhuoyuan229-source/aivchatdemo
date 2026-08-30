@@ -10,7 +10,8 @@ namespace ChatApp.AI.SemanticKernel;
 /// </summary>
 internal static partial class KnowledgeImageSelection
 {
-    private static readonly string[] MarkerPrefixes = ["[[knowledge-image", "[[suggested-reply"];
+    private static readonly string[] MarkerPrefixes =
+        ["[[knowledge-image", "[[suggested-reply", "[[suggested_reply", "[[建议回复"];
 
     internal sealed record Result(
         string Text,
@@ -144,6 +145,6 @@ internal static partial class KnowledgeImageSelection
     [GeneratedRegex(@"\[\[knowledge-image\s*:\s*(\d+)\s*\]\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ImageMarkerRegex();
 
-    [GeneratedRegex(@"\[\[suggested-reply\s*:\s*([^\]\r\n]*)\]\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\[\[(?:suggested-reply|suggested_reply|建议回复)\s*[:：]\s*([^\]\r\n]*)\]\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SuggestionMarkerRegex();
 }

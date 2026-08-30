@@ -12,7 +12,8 @@ public class KernelFactoryTests
 
         Assert.Equal("https://api.siliconflow.cn/v1", settings.ApiBaseUrl);
         Assert.Equal("deepseek-ai/DeepSeek-V4-Flash", settings.ChatModel);
-        Assert.Equal("BAAI/bge-m3", settings.EmbeddingModel);
+        Assert.Equal("Qwen/Qwen3-Embedding-0.6B", settings.EmbeddingModel);
+        Assert.Equal("Qwen/Qwen3-VL-8B-Instruct", settings.VisionModel);
     }
 
     [Fact]
@@ -157,5 +158,59 @@ public class KernelFactoryTests
 
         Assert.True(settings.MigrateToRemoteApiOnly());
         Assert.Equal("deepseek-ai/DeepSeek-V4-Flash", settings.ChatModel);
+    }
+
+    [Theory]
+    [InlineData(ChatThinkingEffort.High, "high", true)]
+    [InlineData(ChatThinkingEffort.Medium, "medium", true)]
+    [InlineData(ChatThinkingEffort.Low, "low", true)]
+    [InlineData(ChatThinkingEffort.Off, null, false)]
+    public void MainRolePlayThinkingEffortIsConfigurable(
+        ChatThinkingEffort effort,
+        string? expectedReasoningEffort,
+        bool expectedThinkingEnabled)
+    {
+        var settings = new AiSettings { ThinkingEffort = effort };
+
+        var executionSettings = KernelFactory.CreateChatExecutionSettings(settings, 0.65);
+
+        Assert.Equal(expectedReasoningEffort, executionSettings.ReasoningEffort);
+        Assert.Equal(
+            expectedThinkingEnabled,
+            Assert.IsType<bool>(executionSettings.ExtensionData!["enable_thinking"]));
+    }
+
+    [Fact]
+    public void ThinkingEffortOverrideWinsForShortInputs()
+    {
+        var settings = new AiSettings { ThinkingEffort = ChatThinkingEffort.High };
+
+        var executionSettings = KernelFactory.CreateChatExecutionSettings(
+            settings,
+            0.65,
+            thinkingEffortOverride: ChatThinkingEffort.Low);
+
+        Assert.Equal("low", executionSettings.ReasoningEffort);
+        Assert.True(Assert.IsType<bool>(executionSettings.ExtensionData!["enable_thinking"]));
+    }
+
+    [Fact]
+    public void ConciseResponseStyleCapsMainReplyTokens()
+    {
+        var settings = new AiSettings { ResponseStyle = ChatResponseStyle.Concise };
+
+        var executionSettings = KernelFactory.CreateChatExecutionSettings(settings, 0.65);
+
+        Assert.Equal(600, executionSettings.MaxTokens);
+    }
+
+    [Fact]
+    public void ImmersiveResponseStyleKeepsDefaultTokenBehavior()
+    {
+        var settings = new AiSettings { ResponseStyle = ChatResponseStyle.Immersive };
+
+        var executionSettings = KernelFactory.CreateChatExecutionSettings(settings, 0.65);
+
+        Assert.Null(executionSettings.MaxTokens);
     }
 }

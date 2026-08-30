@@ -8,12 +8,17 @@ namespace ChatApp.AI.SemanticKernel;
 /// <summary>Builds a Semantic Kernel wired to an OpenAI-compatible endpoint (BYOK).</summary>
 public static class KernelFactory
 {
-/// <summary>
+    /// <summary>
     /// Builds a kernel with chat completion + text embedding services. Pass a short
     /// <paramref name="requestTimeout"/> for connectivity probes; null keeps the
-    /// default five-minute streaming timeout.
+    /// default five-minute streaming timeout. A caller-supplied
+    /// <paramref name="chatHttpClient"/> is reused as-is, enabling connection pooling
+    /// across multiple kernels built from the same endpoint.
     /// </summary>
-    public static Kernel Build(AiSettings settings, TimeSpan? requestTimeout = null)
+    public static Kernel Build(
+        AiSettings settings,
+        TimeSpan? requestTimeout = null,
+        HttpClient? chatHttpClient = null)
     {
         if (string.IsNullOrWhiteSpace(settings.ApiKey))
             throw new InvalidOperationException("API Key 未配置，请先在设置中填写。");
@@ -22,7 +27,13 @@ public static class KernelFactory
 
         // Defense in depth: legacy databases or callers outside the settings UI
         // must never re-enable local inference by supplying a loopback endpoint.
-        var chatClient = CreateHttpClient(settings.ApiBaseUrl, requestTimeout);
+        var chatClient = chatHttpClient ?? CreateHttpClient(settings.ApiBaseUrl, requestTimeout);
+        if (chatHttpClient is not null)
+        {
+            chatHttpClient.BaseAddress ??= NormalizeEndpoint(settings.ApiBaseUrl);
+            if (requestTimeout.HasValue)
+                chatHttpClient.Timeout = requestTimeout.Value;
+        }
 
         var builder = Kernel.CreateBuilder();
         builder.AddOpenAIChatCompletion(settings.ChatModel, settings.ApiKey, httpClient: chatClient);
@@ -45,11 +56,53 @@ public static class KernelFactory
         settings.ResolveEmbeddingApiKey();
 
     /// <summary>
-    /// Creates settings for user-facing chat responses. SiliconFlow's
+    /// Creates settings for user-facing role-play responses. SiliconFlow's
     /// DeepSeek-V4-Flash supports explicit thinking levels; role-play replies use
     /// Think High while avoiding the slower Think Max mode.
     /// </summary>
     internal static OpenAIPromptExecutionSettings CreateChatExecutionSettings(
+        AiSettings settings,
+        double temperature,
+        int? maxTokens = null,
+        double? topP = null,
+        ChatThinkingEffort? thinkingEffortOverride = null)
+    {
+        var effectiveMaxTokens = maxTokens ??
+            (settings.ResponseStyle == ChatResponseStyle.Concise ? 600 : null);
+        var executionSettings = new OpenAIPromptExecutionSettings
+        {
+            Temperature = Math.Clamp(temperature, 0, 2),
+            TopP = topP,
+            MaxTokens = effectiveMaxTokens
+        };
+
+        if (UsesSiliconFlowDeepSeekV4Flash(settings))
+        {
+            var selectedEffort = thinkingEffortOverride ?? settings.ThinkingEffort;
+            var effort = selectedEffort switch
+            {
+                ChatThinkingEffort.High => "high",
+                ChatThinkingEffort.Medium => "medium",
+                ChatThinkingEffort.Low => "low",
+                _ => null
+            };
+            executionSettings.ReasoningEffort = effort;
+            executionSettings.ExtensionData = new Dictionary<string, object>
+            {
+                ["enable_thinking"] = effort is not null
+            };
+        }
+
+        return executionSettings;
+    }
+
+    /// <summary>
+    /// Creates settings for short internal utility calls (scene routing, speaker
+    /// selection, memory and context summaries). These calls never surface prose to
+    /// the user, so the SiliconFlow DeepSeek thinking mode is explicitly disabled to
+    /// keep pre-reply latency low.
+    /// </summary>
+    internal static OpenAIPromptExecutionSettings CreateUtilityExecutionSettings(
         AiSettings settings,
         double temperature,
         int? maxTokens = null,
@@ -59,15 +112,14 @@ public static class KernelFactory
         {
             Temperature = Math.Clamp(temperature, 0, 2),
             TopP = topP,
-            MaxTokens = maxTokens
+            MaxTokens = maxTokens.HasValue ? Math.Clamp(maxTokens.Value, 16, 4096) : null
         };
 
         if (UsesSiliconFlowDeepSeekV4Flash(settings))
         {
-            executionSettings.ReasoningEffort = "high";
             executionSettings.ExtensionData = new Dictionary<string, object>
             {
-                ["enable_thinking"] = true
+                ["enable_thinking"] = false
             };
         }
 
@@ -82,7 +134,7 @@ public static class KernelFactory
             AiSettings.DefaultChatModel,
             StringComparison.OrdinalIgnoreCase);
 
-private static HttpClient CreateHttpClient(string baseUrl, TimeSpan? timeout = null) => new()
+    internal static HttpClient CreateHttpClient(string baseUrl, TimeSpan? timeout = null) => new()
     {
         BaseAddress = NormalizeEndpoint(baseUrl),
         Timeout = timeout ?? TimeSpan.FromMinutes(5)

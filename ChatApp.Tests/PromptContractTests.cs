@@ -440,4 +440,61 @@ public class PromptContractTests
         Assert.Contains("月港.png", context);
         Assert.Contains("月光下的港口", context);
     }
+
+    [Fact]
+    public void ConciseResponseStyleOverridesLongFormGuidanceWithoutRemovingImmersiveDefault()
+    {
+        var role = new Role { Name = "测试角色", PromptTemplateVersion = Role.CurrentPromptTemplateVersion };
+        var knowledge = KnowledgeRetrievalResult.Disabled();
+
+        var immersive = ChatOrchestrator.BuildSystemPrompt(
+            role, Array.Empty<VectorSearchHit>(), knowledge);
+        var concise = ChatOrchestrator.BuildSystemPrompt(
+            role,
+            Array.Empty<VectorSearchHit>(),
+            knowledge,
+            null,
+            string.Empty,
+            string.Empty,
+            ChatResponseStyle.Concise);
+
+        Assert.Contains("550—1000", immersive);
+        Assert.DoesNotContain("回复长度覆盖", immersive);
+        Assert.Contains("550—1000", concise);
+        Assert.Contains("回复长度覆盖", concise);
+        Assert.Contains("150—350", concise);
+    }
+
+    [Fact]
+    public void AutoReduceThinkingAppliesOnlyToShortAcksWithoutKnowledgeHit()
+    {
+        var shortWindow = new List<Message>
+        {
+            new() { Author = MessageAuthor.User, Content = "好" }
+        };
+        var longWindow = new List<Message>
+        {
+            new() { Author = MessageAuthor.User, Content = "我们接下来应该怎么办？" }
+        };
+
+        Assert.True(ChatOrchestrator.ShouldAutoReduceThinking(
+            shortWindow, KnowledgeRetrievalStatus.NoRelevantMatch));
+        Assert.False(ChatOrchestrator.ShouldAutoReduceThinking(
+            shortWindow, KnowledgeRetrievalStatus.Found));
+        Assert.False(ChatOrchestrator.ShouldAutoReduceThinking(
+            longWindow, KnowledgeRetrievalStatus.NoRelevantMatch));
+    }
+
+    [Fact]
+    public void PromptRequiresMarkersWheneverQuestionIsAsked()
+    {
+        var prompt = ChatOrchestrator.BuildSystemPrompt(
+            new Role { Name = "测试角色" },
+            Array.Empty<VectorSearchHit>(),
+            KnowledgeRetrievalResult.Disabled());
+
+        Assert.Contains("参考回复强制规则", prompt);
+        Assert.Contains("禁止只提问而不追加标记", prompt);
+        Assert.Contains("思考与输出节奏", prompt);
+    }
 }

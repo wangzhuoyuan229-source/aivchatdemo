@@ -64,6 +64,18 @@ public class KnowledgeImageSelectionTests
     }
 
     [Fact]
+    public void SuggestedRepliesAcceptChineseAndUnderscoreVariants()
+    {
+        var raw = "需要你决定。" +
+                  "[[suggested_reply:先等等]][[建议回复：马上出发]][[建议回复:先观察]]";
+
+        var result = KnowledgeImageSelection.Parse(raw, Candidates);
+
+        Assert.Equal("需要你决定。", result.Text);
+        Assert.Equal(new[] { "先等等", "马上出发", "先观察" }, result.SuggestedReplies);
+    }
+
+    [Fact]
     public void PromptProvidesMetadataButNotOriginalImageBytes()
     {
         var prompt = ChatOrchestrator.BuildSystemPrompt(

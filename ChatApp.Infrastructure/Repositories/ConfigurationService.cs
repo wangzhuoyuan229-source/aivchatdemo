@@ -27,7 +27,10 @@ public class ConfigurationService : IConfigurationService
             // Preserve legacy databases that predate UseUnifiedApi (v1.2.0): missing flag must stay independent (false)
             if (row.Value.IndexOf("useUnifiedApi", StringComparison.OrdinalIgnoreCase) < 0)
                 settings.UseUnifiedApi = false;
+            if (row.Value.IndexOf("modelProfileVersion", StringComparison.OrdinalIgnoreCase) < 0)
+                settings.ModelProfileVersion = 1;
             settings.MigrateToRemoteApiOnly();
+            settings.MigrateToCurrentModelProfile();
             RegisterSecrets(settings);
             return settings;
         }

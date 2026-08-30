@@ -63,7 +63,7 @@ public partial class App : Application
                 await InfrastructureModule.InitializeAsync(_host.Services);
                 var mainViewModel = (MainViewModel)window.DataContext;
                 await mainViewModel.InitializeAsync();
-                _ = mainViewModel.Knowledge.ImportBundledKnowledgeAsync();
+                _ = RunBackgroundIndexingAsync(mainViewModel);
             }
             catch (Exception ex)
             {
@@ -73,5 +73,12 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private async Task RunBackgroundIndexingAsync(MainViewModel mainViewModel)
+    {
+        if (_host is null) return;
+        await _host.Services.GetRequiredService<IEmbeddingIndexMaintenanceService>().RebuildPendingAsync();
+        await mainViewModel.Knowledge.ImportBundledKnowledgeAsync();
     }
 }

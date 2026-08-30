@@ -8,7 +8,7 @@ namespace ChatApp.Tests;
 
 public class ReleaseBaselineTests
 {
-    private const string ExpectedVersion = "1.4.3";
+    private const string ExpectedVersion = "1.4.5";
 
     [Fact]
     public void ProductVersionIsConsistentAcrossReleaseFiles()
@@ -28,7 +28,7 @@ public class ReleaseBaselineTests
             File.ReadAllText(Path.Combine(root, "ChatApp.UI", "MainWindow.xaml")));
         Assert.Contains($"当前版本：**v{ExpectedVersion}**",
             File.ReadAllText(Path.Combine(root, "README.md")));
-        Assert.Contains($"## [{ExpectedVersion}] - 2026-08-30",
+        Assert.Contains($"## [{ExpectedVersion}] - 2026-08-31",
             File.ReadAllText(Path.Combine(root, "CHANGELOG.md")));
     }
 
@@ -170,6 +170,55 @@ public class ReleaseBaselineTests
         Assert.Contains("EditCommand", memoryWindow);
         Assert.Contains("SaveEditCommand", memoryWindow);
         Assert.Contains("清空共享记忆", memoryWindow);
+    }
+
+    [Fact]
+    public void ResponseStyleAndThinkingEffortAreExposedWithMatchingBindings()
+    {
+        var viewModel = new SettingsViewModel(
+            new MemoryConfigurationService(),
+            new MemoryUiSettingsService());
+
+        Assert.Equal(
+            new[] { "沉浸式（默认）", "简洁" },
+            viewModel.ResponseStyleOptions);
+        Assert.Equal(
+            new[] { "高（默认）", "中", "低", "关闭" },
+            viewModel.ThinkingEffortOptions);
+
+        var root = FindRepositoryRoot();
+        var settingsView = File.ReadAllText(
+            Path.Combine(root, "ChatApp.UI", "Views", "SettingsView.xaml"));
+        Assert.Contains("ResponseStyleOptions", settingsView);
+        Assert.Contains("ThinkingEffortOptions", settingsView);
+        Assert.Contains("ResponseStyleName", settingsView);
+        Assert.Contains("ThinkingEffortName", settingsView);
+        Assert.Contains("AutoReduceThinkingForShortInput", settingsView);
+        Assert.Contains("ApplyRecommendedIndependentPresetCommand", settingsView);
+
+        viewModel.ApplyRecommendedIndependentPresetCommand.Execute(null);
+        Assert.False(viewModel.UseUnifiedApi);
+        Assert.Equal(AiSettings.DefaultChatModel, viewModel.ChatModel);
+        Assert.Equal(SettingsViewModel.AlibabaEmbeddingPreset, viewModel.EmbeddingProviderPreset);
+    }
+
+    [Fact]
+    public void SecretKeysAreOnlyBoundThroughMaskingAutomationPeer()
+    {
+        var root = FindRepositoryRoot();
+        var settingsView = File.ReadAllText(
+            Path.Combine(root, "ChatApp.UI", "Views", "SettingsView.xaml"));
+        var secretTextBox = File.ReadAllText(
+            Path.Combine(root, "ChatApp.UI", "Controls", "SecretTextBox.cs"));
+
+        Assert.Contains("Text=\"{Binding ApiKeyDisplay}\"", settingsView);
+        Assert.Contains("Text=\"{Binding EmbeddingApiKeyDisplay}\"", settingsView);
+        Assert.Contains("Text=\"{Binding VisionApiKeyDisplay}\"", settingsView);
+        Assert.DoesNotContain("Text=\"{Binding ApiKey}\"", settingsView);
+        Assert.DoesNotContain("Text=\"{Binding EmbeddingApiKey}\"", settingsView);
+        Assert.DoesNotContain("Text=\"{Binding VisionApiKey}\"", settingsView);
+        Assert.Contains("IValueProvider", secretTextBox);
+        Assert.Contains("MaskedAutomationValue", secretTextBox);
     }
 
     private static string FindRepositoryRoot()
