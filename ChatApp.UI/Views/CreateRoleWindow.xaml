@@ -37,6 +37,8 @@
                         <TextBox Text="{Binding Avatar}" MaxLength="8" Width="72" VerticalAlignment="Center"
                                  IsVisible="{Binding HasImageAvatar, Converter={StaticResource Bool2VisInv}}"
                                  PlaceholderText="emoji"/>
+                        <Button Classes="ghost" Content="上传图片" Click="SelectAvatar_Click"
+                                IsEnabled="{Binding !IsSaving}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                         <Button Classes="ghost" Content="从知识库匹配" Command="{Binding MatchAvatarCommand}"
                                 IsEnabled="{Binding !IsSaving}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                         <Button Classes="ghost" Content="改用 emoji" Command="{Binding UseEmojiAvatarCommand}"

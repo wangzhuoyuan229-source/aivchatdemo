@@ -32,6 +32,10 @@ public sealed class SceneDirectorService : ISceneDirectorService
     public async Task<SceneDecision> AnalyzePrivateAsync(
         Conversation conversation, Role mainRole, string userText, CancellationToken ct = default)
     {
+        var hasLocationTransition = TryInferLocationTransition(
+            userText,
+            conversation.SceneLocation,
+            out var transitionLocation);
         var allRoles = await GetAvailableSceneRolesAsync(mainRole, null, ct);
         var guests = allRoles.Where(r => r.Id != mainRole.Id).ToList();
         var explicitIds = guests.Where(r => ContainsRoleName(userText, r.Name)).Select(r => r.Id).ToList();
@@ -58,10 +62,18 @@ public sealed class SceneDirectorService : ISceneDirectorService
             }
             var modelDecision = modelAnalysis.Decision;
             var entering = modelDecision.EnteringRoleIds.Where(id => guests.Any(r => r.Id == id)).Distinct().ToList();
-            if (entering.Count > 0 && modelDecision.Action == SceneAction.Open)
+            if (modelDecision.Action == SceneAction.Open && (entering.Count > 0 || hasLocationTransition))
             {
                 await DeleteUnusedCreatedRolesAsync(hiddenRoles, entering, ct);
-                return modelDecision with { EnteringRoleIds = entering };
+                var location = hasLocationTransition
+                    ? transitionLocation
+                    : modelDecision.Location;
+                return modelDecision with
+                {
+                    EnteringRoleIds = entering,
+                    Location = location,
+                    SceneName = InferSceneName(userText, location, modelDecision.SceneName)
+                };
             }
         }
 
@@ -69,8 +81,22 @@ public sealed class SceneDirectorService : ISceneDirectorService
         if (explicitIds.Count > 0 && Regex.IsMatch(userText,
                 @"(走进|进来|过来|到了|来到|叫来|喊来|带上|一起|加入|看向|望向|问向|对着|去找|找到了|(?:去|到|前往).{0,12}(?:找|见|会合))"))
         {
+            var location = InferLocation(userText);
             return new SceneDecision(SceneAction.Open, explicitIds, Array.Empty<int>(), explicitIds,
-                InferLocation(userText), "用户明确引入角色");
+                location, "用户明确引入角色", SceneName: InferSceneName(userText, location));
+        }
+
+        if (hasLocationTransition)
+        {
+            await DeleteUnusedCreatedRolesAsync(hiddenRoles, Array.Empty<int>(), ct);
+            return new SceneDecision(
+                SceneAction.Open,
+                Array.Empty<int>(),
+                Array.Empty<int>(),
+                Array.Empty<int>(),
+                transitionLocation,
+                "用户明确转换到新地点",
+                SceneName: InferSceneName(userText, transitionLocation));
         }
         await DeleteUnusedCreatedRolesAsync(hiddenRoles, Array.Empty<int>(), ct);
         return None();
@@ -88,7 +114,7 @@ public sealed class SceneDirectorService : ISceneDirectorService
         // Explicit user-authored closure is authoritative and must not create or admit a new temporary role.
         if (IsExplicitSceneClosure(userText))
             return new SceneDecision(SceneAction.Close, Array.Empty<int>(), present.Skip(1).Select(r => r.Id).ToList(), targets,
-                conversation.SceneLocation, "用户明确结束多角色场景");
+                conversation.SceneLocation, "用户明确结束多角色场景", SceneName: conversation.SceneName);
 
         var hiddenRoles = (await TryCreateKnowledgeRolesAsync(
             mainRole,
@@ -110,8 +136,26 @@ public sealed class SceneDirectorService : ISceneDirectorService
             }
             if (decision.Action != SceneAction.None)
             {
-                await DeleteUnusedCreatedRolesAsync(hiddenRoles, decision.EnteringRoleIds, ct);
-                return decision;
+                var presentIds = present.Select(role => role.Id).ToHashSet();
+                var candidateIds = allRoles.Select(role => role.Id).ToHashSet();
+                var enteringIds = decision.EnteringRoleIds
+                    .Where(id => candidateIds.Contains(id) && !presentIds.Contains(id))
+                    .Distinct()
+                    .ToList();
+                var normalized = decision with
+                {
+                    EnteringRoleIds = enteringIds,
+                    LeavingRoleIds = decision.LeavingRoleIds
+                        .Where(id => presentIds.Contains(id) && id != mainRole.Id)
+                        .Distinct()
+                        .ToList(),
+                    TargetRoleIds = decision.TargetRoleIds
+                        .Where(candidateIds.Contains)
+                        .Distinct()
+                        .ToList()
+                };
+                await DeleteUnusedCreatedRolesAsync(hiddenRoles, enteringIds, ct);
+                return normalized;
             }
         }
 
@@ -119,11 +163,14 @@ public sealed class SceneDirectorService : ISceneDirectorService
             .Select(r => r.Id).ToList();
         if (entering.Count > 0 && Regex.IsMatch(userText,
                 @"(走进|进来|过来|到了|来到|叫来|喊来|带上|一起|加入|看向|望向|问向|对着|去找|找到了|(?:去|到|前往).{0,12}(?:找|见|会合))"))
+        {
+            var location = InferLocation(userText, conversation.SceneLocation);
             return new SceneDecision(SceneAction.Continue, entering, Array.Empty<int>(), entering,
-                InferLocation(userText, conversation.SceneLocation), "用户在当前场景引入新角色");
+                location, "用户在当前场景引入新角色", SceneName: InferSceneName(userText, location, conversation.SceneName));
+        }
         await DeleteUnusedCreatedRolesAsync(hiddenRoles, Array.Empty<int>(), ct);
         return new SceneDecision(SceneAction.Continue, Array.Empty<int>(), Array.Empty<int>(), targets,
-            InferLocation(userText, conversation.SceneLocation), "继续当前场景");
+            InferLocation(userText, conversation.SceneLocation), "继续当前场景", SceneName: conversation.SceneName);
     }
 
     private async Task<ModelAnalysis?> AnalyzeWithModelAsync(Conversation conversation, Role mainRole,
@@ -148,7 +195,8 @@ public sealed class SceneDirectorService : ISceneDirectorService
                 "在明确转场、会议、任务、医疗、用餐等多人节点，可以从知识候选资料中自主引入职责上应当在场的角色。" +
                 "这种角色必须能直接承接当前任务或地点职责，像会议负责人已在会议室一样自然出现；不要因关键词相似、被回忆或仅被提及而引入。每次最多2名。" +
                 "activeScene=false时action只能none/open；true时可continue/close。其他角色全部离场、明确散会或时间地点硬切换才close。" +
-                "JSON字段：action, enteringRoleIds, enteringKnowledgeRoleNames, leavingRoleIds, targetRoleIds, location, reason, summary。" +
+                "sceneName用4到12个中文字符概括当前事件，例如医疗部会诊或行动会议；它不是单纯地点，不得编造固定世界事实。" +
+                "JSON字段：action, enteringRoleIds, enteringKnowledgeRoleNames, leavingRoleIds, targetRoleIds, sceneName, location, reason, summary。" +
                 "角色ID只能取候选角色列表；enteringKnowledgeRoleNames只能逐字复制知识候选资料中明确出现的人名，没有可靠人选时必须为空数组。";
             var prompt = $"activeScene={activeScene.ToString().ToLowerInvariant()}\n主角色={mainRole.Id}:{mainRole.Name}\n候选角色：\n{roleLines}\n" +
                 $"当前地点={conversation.SceneLocation}\n最近记录：\n{transcript}\n最新用户输入：{userText}\n" +
@@ -212,8 +260,10 @@ public sealed class SceneDirectorService : ISceneDirectorService
                 _ => SceneAction.None
             };
             if (!activeScene && action is SceneAction.Continue or SceneAction.Close) action = SceneAction.None;
+            var location = ReadText(root, "location");
             return new SceneDecision(action, ReadIds(root, "enteringRoleIds"), ReadIds(root, "leavingRoleIds"),
-                ReadIds(root, "targetRoleIds"), ReadText(root, "location"), ReadText(root, "reason"), ReadText(root, "summary"));
+                ReadIds(root, "targetRoleIds"), location, ReadText(root, "reason"), ReadText(root, "summary"),
+                NormalizeSceneName(ReadText(root, "sceneName"), location));
         }
         catch (JsonException) { return null; }
     }
@@ -418,9 +468,25 @@ public sealed class SceneDirectorService : ISceneDirectorService
             {
                 if (matchedChunks.Count == 0) continue;
                 var background = string.Join("\n\n", matchedChunks.Select(chunk => chunk.Content).Distinct());
+                var avatar = string.Empty;
+                try
+                {
+                    var avatarCandidates = await _knowledge.FindRoleAvatarCandidatesAsync(name, groupIds, 1, ct);
+                    if (avatarCandidates.Count > 0)
+                        avatar = await _knowledge.CreateRoleAvatarDataUriAsync(avatarCandidates[0].DocumentId, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Temporary scene role avatar resolution failed for {RoleName}.", name);
+                }
                 var role = await _roles.CreateAsync(new Role
                 {
                     Name = name,
+                    Avatar = avatar,
                     Description = "由当前角色知识库建立的临时场景角色",
                     Background = background.Length > 4000 ? background[..4000] : background,
                     UserPersona = mainRole.UserPersona,
@@ -507,10 +573,24 @@ public sealed class SceneDirectorService : ISceneDirectorService
         }
     }
 
-    private static IReadOnlyList<int> ReadIds(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var element) && element.ValueKind == JsonValueKind.Array
-            ? element.EnumerateArray().Where(x => x.TryGetInt32(out _)).Select(x => x.GetInt32()).Where(x => x > 0).Distinct().ToList()
-            : Array.Empty<int>();
+    private static IReadOnlyList<int> ReadIds(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var element) || element.ValueKind != JsonValueKind.Array)
+            return Array.Empty<int>();
+
+        var ids = new List<int>();
+        foreach (var item in element.EnumerateArray())
+        {
+            var parsed = item.ValueKind switch
+            {
+                JsonValueKind.Number when item.TryGetInt32(out var numericId) => numericId,
+                JsonValueKind.String when int.TryParse(item.GetString(), out var textId) => textId,
+                _ => 0
+            };
+            if (parsed > 0 && !ids.Contains(parsed)) ids.Add(parsed);
+        }
+        return ids;
+    }
     private static string ReadText(JsonElement root, string name) =>
         root.TryGetProperty(name, out var element) && element.ValueKind == JsonValueKind.String ? element.GetString()?.Trim() ?? "" : "";
     private static bool ContainsRoleName(string text, string roleName) =>
@@ -521,6 +601,44 @@ public sealed class SceneDirectorService : ISceneDirectorService
     {
         var match = Regex.Match(text, @"(?:去|到|在|进入|来到)(?<place>[\p{L}]{2,12}(?:室|厅|区|部|办公室|食堂|宿舍|甲板|医疗部|实验室))");
         return match.Success ? match.Groups["place"].Value : fallback;
+    }
+
+    internal static bool TryInferLocationTransition(
+        string text,
+        string? currentLocation,
+        out string location)
+    {
+        var match = Regex.Match(
+            text ?? string.Empty,
+            @"(?:去|前往|进入|来到|走进|移步到|转到|换到|回到)\s*(?<place>[\p{L}]{2,12}(?:室|厅|区|部|办公室|食堂|宿舍|甲板|医疗部|实验室))");
+        location = match.Success ? match.Groups["place"].Value.Trim() : string.Empty;
+        if (location.Length == 0) return false;
+        var current = currentLocation?.Trim() ?? string.Empty;
+        return !location.Equals(current, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string InferSceneName(string text, string location, string fallback = "")
+    {
+        string activity;
+        if (Regex.IsMatch(text, @"会诊|治疗|检查|医疗")) activity = "会诊";
+        else if (Regex.IsMatch(text, @"会议|早会|汇报|开会")) activity = "会议";
+        else if (Regex.IsMatch(text, @"行动|任务|作战")) activity = "行动会议";
+        else if (Regex.IsMatch(text, @"用餐|吃饭|食堂")) activity = "用餐";
+        else if (Regex.IsMatch(text, @"休息室|休息|小憩")) activity = "休息";
+        else if (Regex.IsMatch(text, @"训练|演练")) activity = "训练";
+        else if (!string.IsNullOrWhiteSpace(fallback)) return NormalizeSceneName(fallback, location);
+        else activity = "交谈";
+        var prefix = location is "" or "当前场景" ? string.Empty : location;
+        return NormalizeSceneName(prefix.EndsWith(activity, StringComparison.Ordinal) ? prefix : prefix + activity, location);
+    }
+
+    private static string NormalizeSceneName(string value, string location)
+    {
+        var normalized = Regex.Replace(value?.Trim() ?? string.Empty, @"[\r\n｜+]+", " ");
+        if (normalized.Length == 0)
+            normalized = location is "" or "当前场景" ? "当前场景" : $"{location}交谈";
+        if (normalized.Length > 16) normalized = normalized[..16];
+        return normalized;
     }
     private static SceneDecision None() => new(SceneAction.None, Array.Empty<int>(), Array.Empty<int>(), Array.Empty<int>(), "", "无入镜事件");
 }

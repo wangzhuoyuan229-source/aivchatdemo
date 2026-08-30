@@ -15,4 +15,5 @@ public sealed record SceneDecision(
     IReadOnlyList<int> TargetRoleIds,
     string Location,
     string Reason,
-    string Summary = "");
+    string Summary = "",
+    string SceneName = "");

@@ -156,6 +156,29 @@ public partial class CreateRoleViewModel : ViewModelBase
         AvatarMatchStatus = "已改用 emoji；保存时不会自动替换。";
     }
 
+    public async Task UseUploadedAvatarAsync(string imagePath, CancellationToken ct = default)
+    {
+        if (IsMatchingAvatar || IsSaving) return;
+
+        IsMatchingAvatar = true;
+        AvatarMatchStatus = "正在定位并裁切人物面部…";
+        try
+        {
+            Avatar = await _knowledgeService.CreateRoleAvatarDataUriFromFileAsync(imagePath, ct);
+            _suppressAutomaticAvatarMatch = true;
+            AvatarMatchStatus = $"已上传并裁切“{Path.GetFileName(imagePath)}”；保存时不会自动替换。";
+        }
+        catch (Exception ex)
+        {
+            AvatarMatchStatus = "无法读取或裁切所选图片，请选择其他图片。";
+            _logger.LogWarning(ex, "Unable to crop an uploaded role avatar.");
+        }
+        finally
+        {
+            IsMatchingAvatar = false;
+        }
+    }
+
     private async Task<bool> TryMatchAvatarAsync(bool showMissingGroupHint)
     {
         if (IsMatchingAvatar || string.IsNullOrWhiteSpace(Name))
@@ -267,9 +290,15 @@ public partial class CreateRoleViewModel : ViewModelBase
                 candidate.Score +
                 (ContainsName(candidate.Title, name) || ContainsName(candidate.FileName, name) ? 2 : 0) +
                 (ContainsName(candidate.Tags, name) ? 1 : 0) +
-                (ContainsName(candidate.Description, name) ? 0.5 : 0))
+                (ContainsName(candidate.Description, name) ? 0.5 : 0) +
+                (IsEliteOneMatch(candidate, name) ? 1.5 : 0))
             .FirstOrDefault();
     }
+
+    private static bool IsEliteOneMatch(KnowledgeImageHit candidate, string normalizedName) =>
+        (ContainsName(candidate.Title, normalizedName) || ContainsName(candidate.FileName, normalizedName)) &&
+        (NormalizeForMatch(candidate.Title).Contains("精一", StringComparison.OrdinalIgnoreCase) ||
+         NormalizeForMatch(candidate.FileName).Contains("精一", StringComparison.OrdinalIgnoreCase));
 
     private static bool ContainsName(string value, string normalizedName) =>
         normalizedName.Length > 0 && NormalizeForMatch(value).Contains(normalizedName, StringComparison.OrdinalIgnoreCase);

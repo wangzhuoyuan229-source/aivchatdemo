@@ -31,6 +31,11 @@ public partial class ChatBubbleViewModel : ViewModelBase
     public bool IsGroupBubble { get; init; }
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
     public string TimeText => CreatedAt.ToLocalTime().ToString("HH:mm");
+    public string NarrativeTimeText { get; init; } = string.Empty;
+    public string SceneName { get; init; } = string.Empty;
+    public bool HasNarrativeContext => NarrativeTimeText.Length > 0 || SceneName.Length > 0;
+    public string NarrativeContextText => string.Join(" · ", new[] { NarrativeTimeText, SceneName }
+        .Where(value => !string.IsNullOrWhiteSpace(value)));
 
     public ObservableCollection<ChatAttachmentViewModel> Attachments { get; } = new();
 

@@ -36,17 +36,27 @@
                 </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Title}" FontSize="17" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextMainBrush}"/>
+                               Foreground="{DynamicResource TextMainBrush}" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                     <TextBlock Text="{Binding ConversationSubtitle}" FontSize="11"
                                Foreground="{DynamicResource TextSubBrush}"
                                TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                    <TextBlock Text="{Binding SceneNotice}" FontSize="11"
+                               Foreground="{DynamicResource WarnBrush}"
+                               IsVisible="{Binding HasSceneNotice, Converter={StaticResource Bool2Vis}}"/>
                 </StackPanel>
-                <Border Grid.Column="2" Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="9,4"
-                        VerticalAlignment="Center" Margin="0,0,8,0"
-                        IsVisible="{Binding IsSending, Converter={StaticResource Bool2Vis}}">
-                    <TextBlock Text="{Binding StatusText}" Foreground="{DynamicResource AccentSoftTextBrush}"
-                               FontSize="11"/>
-                </Border>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0" Spacing="6">
+                    <Border Background="{DynamicResource SubtleBrush}" CornerRadius="10" Padding="9,4">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <TextBlock Text="{Binding NarrativeTimeText}" Foreground="{DynamicResource TextMainBrush}" FontSize="11"/>
+                            <TextBlock Text="·" Foreground="{DynamicResource TextSubBrush}" FontSize="11"/>
+                            <TextBlock Text="{Binding SceneContextText}" Foreground="{DynamicResource TextSubBrush}" FontSize="11"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="9,4"
+                            IsVisible="{Binding IsSending, Converter={StaticResource Bool2Vis}}">
+                        <TextBlock Text="{Binding StatusText}" Foreground="{DynamicResource AccentSoftTextBrush}" FontSize="11"/>
+                    </Border>
+                </StackPanel>
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Classes="ghost" Content="🧠 记忆" ToolTip.Tip="管理所有角色共享的长期记忆"
                             Command="{Binding OpenMemoryCommand}" Margin="0,0,4,0"/>
@@ -99,10 +109,11 @@
                                                Foreground="{DynamicResource AccentBrush}"
                                                Margin="0,0,0,4" HorizontalAlignment="Left"
                                                IsVisible="{Binding IsGroupBubble, Converter={StaticResource Bool2Vis}}"/>
-                                    <TextBlock Text="{Binding TimeText}" FontSize="10"
+                                    <TextBlock Text="{Binding NarrativeContextText}" FontSize="10"
                                                Foreground="{DynamicResource TimeBrush}" Margin="0,0,0,4"
                                                HorizontalAlignment="{Binding IsUser, Converter={StaticResource Align}}"
-                                               IsVisible="False" ToolTip.Tip="{Binding TimeText}"/>
+                                               IsVisible="{Binding HasNarrativeContext, Converter={StaticResource Bool2Vis}}"
+                                               ToolTip.Tip="{Binding TimeText}"/>
                                     <TextBlock Text="{Binding Content}" TextWrapping="Wrap" FlowDirection="LeftToRight"
                                                FontSize="{Binding $parent[ItemsControl].DataContext.ChatFontSize}"/>
                                     <ItemsControl ItemsSource="{Binding Attachments}" Margin="0,8,0,0">

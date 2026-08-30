@@ -176,6 +176,13 @@ public class KnowledgeRetrievalTests
                     },
                     new KnowledgeDocument
                     {
+                        Id = 12, GroupId = 1, Kind = KnowledgeItemKind.Image, Title = "月港精一立绘",
+                        FileName = "立绘-月港-精一.png", StorageKey = "images/moon-elite-one.png", MimeType = "image/png",
+                        SourceRelativePath = "立绘/Y/月港/JPEG/立绘-月港-精一.png",
+                        SemanticDescription = "月港的精一立绘", Tags = "月港,立绘"
+                    },
+                    new KnowledgeDocument
+                    {
                         Id = 22, GroupId = 2, Kind = KnowledgeItemKind.Image, Title = "沙漠图",
                         FileName = "sand.png", StorageKey = "images/sand.png", MimeType = "image/png",
                         SemanticDescription = "沙漠", Tags = "沙漠"
@@ -206,8 +213,9 @@ public class KnowledgeRetrievalTests
             Assert.Empty(result.Hits);
 
             var avatarCandidates = await service.FindRoleAvatarCandidatesAsync("月港", new[] { 1 });
-            var avatarCandidate = Assert.Single(avatarCandidates);
-            Assert.Equal(11, avatarCandidate.DocumentId);
+            Assert.Equal(2, avatarCandidates.Count);
+            var avatarCandidate = avatarCandidates[0];
+            Assert.Equal(12, avatarCandidate.DocumentId);
             Assert.Equal(1.0, avatarCandidate.Score);
 
             await service.UpdateImageMetadataAsync(11, "手动更新后的月港图片", "月港，夜景");

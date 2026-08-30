@@ -93,12 +93,27 @@ public partial class MainViewModel : ViewModelBase, INavigation
     public async Task OpenChatForRoleAsync(Role role)
     {
         var history = _services.GetRequiredService<IChatHistoryService>();
+        var lifecycle = _services.GetRequiredService<ISceneLifecycleService>();
+        var participantScene = await lifecycle.FindActiveForRoleAsync(role.Id);
+        if (participantScene is not null)
+        {
+            await Chat.LoadGroupAsync(participantScene.Id);
+            RightView = Chat;
+            return;
+        }
+        var story = await _services.GetRequiredService<IStoryRuntimeService>().GetOrCreateAsync();
+        if (story.ActiveSceneConversationId is int activeSceneId)
+        {
+            await Chat.LoadGroupAsync(activeSceneId);
+            Chat.SetSceneLockNotice(role.Name);
+            RightView = Chat;
+            return;
+        }
         // 查找该角色最近一次会话（按 UpdatedAt 降序）
         var convs = await history.GetConversationsAsync(role.Id);
         if (convs.Count > 0)
         {
-            var activeScene = await _services.GetRequiredService<ISceneLifecycleService>()
-                .FindActiveForParentAsync(convs[0].Id);
+            var activeScene = await lifecycle.FindActiveForParentAsync(convs[0].Id);
             if (activeScene is not null)
             {
                 await Chat.LoadGroupAsync(activeScene.Id);
@@ -124,6 +139,13 @@ public partial class MainViewModel : ViewModelBase, INavigation
         var history = _services.GetRequiredService<IChatHistoryService>();
         var conv = await history.GetConversationAsync(conversationId);
         if (conv is null) return;
+        var story = await _services.GetRequiredService<IStoryRuntimeService>().GetForConversationAsync(conversationId);
+        if (story.ActiveSceneConversationId is int activeSceneId && activeSceneId != conversationId)
+        {
+            await Chat.LoadGroupAsync(activeSceneId);
+            Chat.SetSceneLockNotice(conv.Title);
+            return;
+        }
         if (conv.Type == ConversationType.Group)
             await Chat.LoadGroupAsync(conversationId);
         else

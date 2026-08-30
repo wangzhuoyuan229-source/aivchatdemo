@@ -40,6 +40,16 @@ public class Message
 
     public int? SceneSessionId { get; set; }
 
+    public int? DialogueTurnId { get; set; }
+
+    public int? NarrativeDayIndex { get; set; }
+
+    public NarrativePeriod? NarrativePeriod { get; set; }
+
+    public int? NarrativeMinuteOfDay { get; set; }
+
+    public string SceneNameSnapshot { get; set; } = string.Empty;
+
     /// <summary>Token/character count for the message (for context-window accounting).</summary>
     public int TokenEstimate { get; set; }
 
@@ -145,9 +155,13 @@ public class Conversation
 
     public int? SceneSessionId { get; set; }
 
+    public int? StorySessionId { get; set; }
+
     public int? SceneSourceMessageIdThrough { get; set; }
 
     public string SceneLocation { get; set; } = string.Empty;
+
+    public string SceneName { get; set; } = string.Empty;
 
     public string Title { get; set; } = string.Empty;
 

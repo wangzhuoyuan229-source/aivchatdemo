@@ -27,7 +27,7 @@ public sealed class LiveMemoryApiTests
         settings.EnableLongTermMemory = true;
         settings.EnableKnowledgeBase = false;
         settings.EnableContextSummarization = false;
-        settings.MemoryBatchSize = 6;
+        settings.MemoryBatchSize = 3;
         settings.MemoryTopK = 8;
         settings.ContextWindowSize = 2;
         settings.ChatTemperature = 0.2;
@@ -71,27 +71,45 @@ public sealed class LiveMemoryApiTests
                 PromptTemplateVersion = Role.CurrentPromptTemplateVersion
             });
             var conversation = await history.CreateConversationAsync(role.Id, "隔离记忆测试");
-            foreach (var (author, content) in new[]
-                     {
-                         (MessageAuthor.User, "第一段场景：我在医疗部把代号为蓝钟的异常报告交给你。"),
-                         (MessageAuthor.Assistant, "我确认蓝钟报告缺少校验页，要求技术部补齐。"),
-                         (MessageAuthor.User, "我答应在午饭前联系技术部。"),
-                         (MessageAuthor.Assistant, "第一段结束，待办是补齐蓝钟报告校验页。"),
-                         (MessageAuthor.User, "第二段场景：下午会议决定将巡逻路线改到东侧甲板。"),
-                         (MessageAuthor.Assistant, "第二段结束，东侧甲板巡逻从今晚开始。")
-                     })
+            var runtime = new StoryRuntimeService(factory);
+            var scriptedTurns = new[]
             {
+                (User: "我在医疗部把代号为蓝钟的异常报告交给你。", Assistant: "我确认蓝钟报告缺少校验页。"),
+                (User: "我答应午饭前联系技术部补齐校验页。", Assistant: "蓝钟报告的待办已经确认。"),
+                (User: "下午会议决定把巡逻路线改到东侧甲板。", Assistant: "今晚开始执行东侧甲板巡逻。")
+            };
+            foreach (var scripted in scriptedTurns)
+            {
+                var turn = await runtime.StartTurnAsync(conversation.Id);
+                var user = await history.AddMessageAsync(new Message
+                {
+                    ConversationId = conversation.Id,
+                    RoleId = role.Id,
+                    Author = MessageAuthor.User,
+                    Content = scripted.User,
+                    DialogueTurnId = turn.Id
+                });
+                await runtime.AttachUserMessageAsync(turn.Id, user.Id);
+                var snapshot = await runtime.ApplyTimeCueAsync(turn.Id, scripted.User);
                 await history.AddMessageAsync(new Message
                 {
                     ConversationId = conversation.Id,
                     RoleId = role.Id,
-                    Author = author,
-                    Content = content,
-                    SpeakerNameSnapshot = author == MessageAuthor.Assistant ? role.Name : string.Empty
+                    Author = MessageAuthor.Assistant,
+                    Content = scripted.Assistant,
+                    DialogueTurnId = turn.Id,
+                    SpeakerNameSnapshot = role.Name,
+                    NarrativeDayIndex = snapshot.DayIndex,
+                    NarrativePeriod = snapshot.Period,
+                    NarrativeMinuteOfDay = snapshot.MinuteOfDay,
+                    SceneNameSnapshot = "私聊"
                 });
+                await runtime.CompleteTurnAsync(turn.Id);
             }
 
-            using var services = new ServiceCollection().BuildServiceProvider();
+            using var services = new ServiceCollection()
+                .AddSingleton<IStoryRuntimeService>(runtime)
+                .BuildServiceProvider();
             var chat = new ChatOrchestrator(
                 configuration,
                 history,
@@ -104,12 +122,16 @@ public sealed class LiveMemoryApiTests
 
             var reply = await chat.SendAsync(conversation.Id, question);
 
-            var entries = await memory.ListAllAsync();
-            Assert.InRange(entries.Count, 2, 8);
-            Assert.All(entries, entry => Assert.InRange(entry.Content.Length, 1, 50));
-            var combinedMemory = string.Join("；", entries.Select(entry => entry.Content));
-            Assert.Contains("蓝钟", combinedMemory);
-            Assert.Contains("东侧甲板", combinedMemory);
+            var entry = Assert.Single(await memory.ListAllAsync());
+            Assert.InRange(entry.Content.Length, 1, 50);
+            Assert.Contains("Day0", entry.Content);
+            Assert.Contains("私聊", entry.Content);
+            Assert.Contains("凯尔希", entry.Content);
+            Assert.Equal(0, entry.StartTurnIndex);
+            Assert.Equal(2, entry.EndTurnIndex);
+            Assert.Equal(MemoryIndexStatus.Indexed, entry.IndexStatus);
+            Assert.Contains("蓝钟", entry.Content);
+            Assert.Contains("东侧甲板", entry.Content);
             Assert.Contains("蓝钟", reply.Content);
             Assert.Contains("东侧甲板", reply.Content);
 
@@ -118,8 +140,8 @@ public sealed class LiveMemoryApiTests
             Assert.Contains(question, prepared.UnsummarizedContext);
             Assert.Contains(reply.Content, prepared.UnsummarizedContext);
             await using var verify = await factory.CreateDbContextAsync();
-            Assert.Equal(6, int.Parse((await verify.Settings.SingleAsync(setting =>
-                setting.Key == $"memconv:{conversation.Id}")).Value));
+            Assert.Equal(4, await verify.DialogueTurns.CountAsync());
+            Assert.Equal(4, (await verify.StorySessions.SingleAsync()).NextTurnIndex);
         }
         finally
         {

@@ -57,55 +57,113 @@ public class ChatOrchestrator : IChatService
             throw new InvalidOperationException("尚未配置 API Key 或聊天模型，请先打开设置。");
 
         var (role, conversation, _) = await ResolvePrivateConversationAsync(conversationId, ct);
+        var storyRuntime = _services.GetService<IStoryRuntimeService>();
+        DialogueTurn? dialogueTurn = null;
+        StoryRuntimeSnapshot? storySnapshot = null;
 
-        // 1. Persist user message.
-        var userMsg = await _history.AddMessageAsync(new Message
+        try
         {
-            ConversationId = conversationId,
-            RoleId = role.Id,
-            Author = MessageAuthor.User,
-            Content = userText,
-            TokenEstimate = EstimateTokens(userText, settings)
-        }, ct);
+            dialogueTurn = storyRuntime is null ? null : await storyRuntime.StartTurnAsync(conversationId, ct);
+            storySnapshot = storyRuntime is null
+                ? null
+                : await storyRuntime.GetForConversationAsync(conversationId, ct);
 
-        var sceneDirector = _services.GetService<ISceneDirectorService>();
-        var sceneLifecycle = _services.GetService<ISceneLifecycleService>();
-        var groupChat = _services.GetService<IGroupChatService>();
-        if (sceneDirector is not null && sceneLifecycle is not null && groupChat is not null)
-        {
-            var decision = await sceneDirector.AnalyzePrivateAsync(conversation, role, userText, ct);
-            if (decision.Action == SceneAction.Open && decision.EnteringRoleIds.Count > 0)
+            // 1. Persist user message.
+            var userMsg = await _history.AddMessageAsync(new Message
             {
-                var guests = new List<(int RoleId, SceneParticipantSource Source)>();
-                foreach (var id in decision.EnteringRoleIds)
-                {
-                    var guest = await _roles.GetAsync(id, ct);
-                    var explicitUserIntroduction = guest is not null &&
-                        userText.Contains(guest.Name, StringComparison.OrdinalIgnoreCase);
-                    guests.Add((id, explicitUserIntroduction
-                        ? SceneParticipantSource.UserIntroduced
-                        : SceneParticipantSource.AiIntroduced));
-                }
-                var scene = await sceneLifecycle.OpenAsync(new SceneOpenRequest(
-                    conversation.Id,
-                    role.Id,
-                    guests,
-                    userMsg.Id,
-                    decision.Location), ct);
-                var turn = await groupChat.SendAsync(scene.Id, userText, null, ct, decision.TargetRoleIds, persistUserMessage: false);
-                var last = turn.Messages.LastOrDefault() ?? new Message
-                {
-                    ConversationId = scene.Id,
-                    RoleId = role.Id,
-                    Author = MessageAuthor.Assistant,
-                    Content = "（场景中的其他人已经加入对话。）"
-                };
-                last.NavigateToConversationId = scene.Id;
-                return last;
+                ConversationId = conversationId,
+                RoleId = role.Id,
+                Author = MessageAuthor.User,
+                Content = userText,
+                DialogueTurnId = dialogueTurn?.Id,
+                NarrativeDayIndex = storySnapshot?.DayIndex,
+                NarrativePeriod = storySnapshot?.Period,
+                NarrativeMinuteOfDay = storySnapshot?.MinuteOfDay,
+                SceneNameSnapshot = dialogueTurn?.SceneNameSnapshot ?? "私聊",
+                TokenEstimate = EstimateTokens(userText, settings)
+            }, ct);
+            if (storyRuntime is not null && dialogueTurn is not null)
+            {
+                await storyRuntime.AttachUserMessageAsync(dialogueTurn.Id, userMsg.Id, ct);
+                storySnapshot = await storyRuntime.ApplyTimeCueAsync(dialogueTurn.Id, userText, ct);
             }
-        }
 
-        return await GenerateReplyAsync(conversationId, role, settings, streamingProgress, ct);
+            var sceneDirector = _services.GetService<ISceneDirectorService>();
+            var sceneLifecycle = _services.GetService<ISceneLifecycleService>();
+            var groupChat = _services.GetService<IGroupChatService>();
+            if (sceneDirector is not null && sceneLifecycle is not null && groupChat is not null)
+            {
+                var decision = await sceneDirector.AnalyzePrivateAsync(conversation, role, userText, ct);
+                if (decision.Action == SceneAction.Open)
+                {
+                    var guests = new List<(int RoleId, SceneParticipantSource Source)>();
+                    var unboundTemporaryRoleIds = new List<int>();
+                    foreach (var id in decision.EnteringRoleIds)
+                    {
+                        var guest = await _roles.GetAsync(id, ct);
+                        if (guest is { IsHiddenSceneRole: true, CreatedForSceneSessionId: null })
+                            unboundTemporaryRoleIds.Add(guest.Id);
+                        var explicitUserIntroduction = guest is not null &&
+                            userText.Contains(guest.Name, StringComparison.OrdinalIgnoreCase);
+                        guests.Add((id, explicitUserIntroduction
+                            ? SceneParticipantSource.UserIntroduced
+                            : SceneParticipantSource.AiIntroduced));
+                    }
+                    Conversation scene;
+                    try
+                    {
+                        scene = await sceneLifecycle.OpenAsync(new SceneOpenRequest(
+                            conversation.Id,
+                            role.Id,
+                            guests,
+                            userMsg.Id,
+                            decision.Location,
+                            SceneName: decision.SceneName), ct);
+                    }
+                    catch
+                    {
+                        foreach (var temporaryRoleId in unboundTemporaryRoleIds)
+                        {
+                            try
+                            {
+                                await _roles.DeleteAsync(temporaryRoleId, CancellationToken.None);
+                            }
+                            catch (Exception cleanupError)
+                            {
+                                _logger.LogWarning(cleanupError,
+                                    "Failed to remove unbound temporary role {RoleId} after scene creation failed.",
+                                    temporaryRoleId);
+                            }
+                        }
+                        throw;
+                    }
+                    var groupTurn = await groupChat.SendAsync(
+                        scene.Id, userText, null, ct, decision.TargetRoleIds, persistUserMessage: false);
+                    var last = groupTurn.Messages.LastOrDefault() ?? new Message
+                    {
+                        ConversationId = scene.Id,
+                        RoleId = role.Id,
+                        Author = MessageAuthor.Assistant,
+                        Content = "（场景中的其他人已经加入对话。）"
+                    };
+                    last.NavigateToConversationId = scene.Id;
+                    return last;
+                }
+            }
+
+            var reply = await GenerateReplyAsync(
+                conversationId, role, settings, streamingProgress, ct, dialogueTurn, storySnapshot);
+            if (storyRuntime is not null && dialogueTurn is not null)
+                await storyRuntime.CompleteTurnAsync(dialogueTurn.Id, ct);
+            await ProcessMemoryBestEffortAsync(conversationId, ct);
+            return reply;
+        }
+        catch
+        {
+            if (storyRuntime is not null && dialogueTurn is not null)
+                await storyRuntime.AbandonTurnAsync(dialogueTurn.Id, CancellationToken.None);
+            throw;
+        }
     }
 
     public async Task<Message> RegenerateAsync(int conversationId, IProgress<string>? streamingProgress = null, CancellationToken ct = default)
@@ -115,15 +173,42 @@ public class ChatOrchestrator : IChatService
             throw new InvalidOperationException("尚未配置 API Key 或聊天模型，请先打开设置。");
 
         var (role, _, _) = await ResolvePrivateConversationAsync(conversationId, ct);
+        var storyRuntime = _services.GetService<IStoryRuntimeService>();
 
         // Drop the previous assistant reply (if any) so the regenerated answer
         // replaces it in history and in future context windows.
         var messages = await _history.GetMessagesAsync(conversationId, int.MaxValue, ct);
         var last = messages.LastOrDefault();
+        DialogueTurn? dialogueTurn = null;
+        StoryRuntimeSnapshot? storySnapshot = null;
         if (last is not null && last.Author == MessageAuthor.Assistant)
+        {
+            if (last.DialogueTurnId is int turnId && storyRuntime is not null)
+            {
+                await _memory.InvalidateFromTurnAsync(turnId, ct);
+                await storyRuntime.ReopenTurnAsync(turnId, ct);
+                dialogueTurn = await storyRuntime.FindOpenTurnAsync(
+                    (await storyRuntime.GetForConversationAsync(conversationId, ct)).StorySessionId, ct);
+            }
             await _history.DeleteMessageAsync(last.Id, ct);
+        }
 
-        return await GenerateReplyAsync(conversationId, role, settings, streamingProgress, ct);
+        storySnapshot = storyRuntime is null ? null : await storyRuntime.GetForConversationAsync(conversationId, ct);
+        try
+        {
+            var reply = await GenerateReplyAsync(
+                conversationId, role, settings, streamingProgress, ct, dialogueTurn, storySnapshot);
+            if (storyRuntime is not null && dialogueTurn is not null)
+                await storyRuntime.CompleteTurnAsync(dialogueTurn.Id, ct);
+            await ProcessMemoryBestEffortAsync(conversationId, ct);
+            return reply;
+        }
+        catch
+        {
+            if (storyRuntime is not null && dialogueTurn is not null)
+                await storyRuntime.AbandonTurnAsync(dialogueTurn.Id, CancellationToken.None);
+            throw;
+        }
     }
 
     private async Task<(Role Role, Conversation Conversation, AiSettings Settings)> ResolvePrivateConversationAsync(
@@ -146,7 +231,9 @@ public class ChatOrchestrator : IChatService
         Role role,
         AiSettings settings,
         IProgress<string>? streamingProgress,
-        CancellationToken ct)
+        CancellationToken ct,
+        DialogueTurn? dialogueTurn = null,
+        StoryRuntimeSnapshot? storySnapshot = null)
     {
         // 2. Short-term context and a context-aware retrieval query. The current
         // user message is already present in this window.
@@ -178,7 +265,8 @@ public class ChatOrchestrator : IChatService
             memoryContext.LongTermMemories,
             knowledgeResult,
             knowledgeResult.ImageHits,
-            memoryContext.UnsummarizedContext);
+            memoryContext.UnsummarizedContext,
+            BuildNarrativeContext(storySnapshot, dialogueTurn));
         var skHistory = await BuildContextHistoryAsync(
             conversationId, role, settings, systemPrompt, chat, kernel, ct);
 
@@ -223,6 +311,11 @@ public class ChatOrchestrator : IChatService
             SuggestedReplies = MessageSuggestions.Format(selection.SuggestedReplies),
             SpeakerNameSnapshot = role.Name,
             SpeakerAvatarSnapshot = role.Avatar,
+            DialogueTurnId = dialogueTurn?.Id,
+            NarrativeDayIndex = storySnapshot?.DayIndex,
+            NarrativePeriod = storySnapshot?.Period,
+            NarrativeMinuteOfDay = storySnapshot?.MinuteOfDay,
+            SceneNameSnapshot = dialogueTurn?.SceneNameSnapshot ?? "私聊",
             TokenEstimate = EstimateTokens(reply, settings),
             Attachments = attachments.ToList()
         }, ct);
@@ -268,7 +361,32 @@ public class ChatOrchestrator : IChatService
             _logger.LogWarning(ex,
                 "Reply memory preparation failed for role {RoleId}; using regular conversation history.",
                 roleId);
-            return new MemoryReplyContext(Array.Empty<VectorSearchHit>(), string.Empty);
+            try
+            {
+                var pending = await _memory.GetUnsummarizedContextAsync(conversationId, roleId, ct);
+                return new MemoryReplyContext(Array.Empty<VectorSearchHit>(), pending);
+            }
+            catch (Exception fallbackEx)
+            {
+                _logger.LogWarning(fallbackEx, "Pending context fallback failed for role {RoleId}.", roleId);
+                return new MemoryReplyContext(Array.Empty<VectorSearchHit>(), string.Empty);
+            }
+        }
+    }
+
+    private async Task ProcessMemoryBestEffortAsync(int conversationId, CancellationToken ct)
+    {
+        try
+        {
+            await _memory.ProcessConversationAsync(conversationId, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Shared memory extraction failed for conversation {ConversationId}.", conversationId);
         }
     }
 
@@ -468,6 +586,17 @@ public class ChatOrchestrator : IChatService
         var roleId = conv.RoleId.Value;
         var role = await _roles.GetAsync(roleId, ct)
             ?? throw new InvalidOperationException("角色不存在。");
+        var greetingQuery = $"{role.Name} 开始本次对话";
+        var memoryTask = PrepareMemoryContextBestEffortAsync(conversationId, role.Id, greetingQuery, ct);
+        var knowledgeTask = RetrieveKnowledgeBestEffortAsync(conversationId, role.Id, greetingQuery, settings, ct);
+        var storyRuntime = _services.GetService<IStoryRuntimeService>();
+        var storyTask = storyRuntime is null
+            ? Task.FromResult<StoryRuntimeSnapshot?>(null)
+            : GetStorySnapshotAsync(storyRuntime, conversationId, ct);
+        await Task.WhenAll(memoryTask, knowledgeTask, storyTask);
+        var preparedMemory = await memoryTask;
+        var preparedKnowledge = await knowledgeTask;
+        var preparedStory = await storyTask;
 
         // Legacy roles keep their authored static greeting. Template-enabled roles
         // always execute the startup instruction before the first visible reply.
@@ -481,16 +610,13 @@ public class ChatOrchestrator : IChatService
         {
             if (string.IsNullOrWhiteSpace(settings.ApiKey))
                 throw new InvalidOperationException("尚未配置 API Key，无法生成问候语。");
-            var memoryContext = await PrepareMemoryContextBestEffortAsync(
-                conversationId,
-                role.Id,
-                $"{role.Name} 开始本次对话",
-                ct);
             var systemPrompt = BuildSystemPrompt(
                 role,
-                memoryContext.LongTermMemories,
-                KnowledgeRetrievalResult.Disabled("开场问候不执行知识检索"),
-                unsummarizedContext: memoryContext.UnsummarizedContext);
+                preparedMemory.LongTermMemories,
+                preparedKnowledge,
+                preparedKnowledge.ImageHits,
+                preparedMemory.UnsummarizedContext,
+                BuildNarrativeContext(preparedStory, null));
             var skHistory = new ChatHistory(systemPrompt);
             skHistory.AddUserMessage(role.PromptTemplateVersion >= Role.CurrentPromptTemplateVersion
                 ? "现在开始本次对话。"
@@ -520,9 +646,18 @@ public class ChatOrchestrator : IChatService
             Author = MessageAuthor.Assistant,
             Content = greeting,
             SuggestedReplies = MessageSuggestions.Format(suggestedReplies),
+            NarrativeDayIndex = preparedStory?.DayIndex,
+            NarrativePeriod = preparedStory?.Period,
+            NarrativeMinuteOfDay = preparedStory?.MinuteOfDay,
+            SceneNameSnapshot = "私聊",
             TokenEstimate = EstimateTokens(greeting, settings)
         }, ct);
     }
+
+    private static async Task<StoryRuntimeSnapshot?> GetStorySnapshotAsync(
+        IStoryRuntimeService storyRuntime,
+        int conversationId,
+        CancellationToken ct) => await storyRuntime.GetForConversationAsync(conversationId, ct);
 
     internal static bool ShouldUseAuthoredGreeting(Role role) =>
         role.PromptTemplateVersion < Role.CurrentPromptTemplateVersion &&
@@ -533,7 +668,8 @@ public class ChatOrchestrator : IChatService
         IReadOnlyList<VectorSearchHit> memory,
         KnowledgeRetrievalResult knowledge,
         IReadOnlyList<KnowledgeImageHit>? imageCandidates = null,
-        string unsummarizedContext = "")
+        string unsummarizedContext = "",
+        string narrativeContext = "")
     {
         var sb = new StringBuilder();
 
@@ -548,6 +684,13 @@ public class ChatOrchestrator : IChatService
             "7. 除非用户明确询问或当前情节确有必要，不主动新增或反复描写角色外观；确需描写时也只使用已确认的外观信息。\n" +
             "8. 普通寒暄、情绪回应、观点交流和不依赖设定的日常对话可以正常进行。不要主动提及“知识库”“检索状态”或“资料片段”。\n" +
             "9. 每次回复前必须综合共享长期记忆与本角色尚未总结的对话上下文；两者只用于保持当前关系、事件和承诺连续，不得当作外部客观设定。\n\n");
+
+        if (!string.IsNullOrWhiteSpace(narrativeContext))
+        {
+            sb.Append("[当前剧情状态——所有角色必须保持一致]\n")
+              .Append(narrativeContext.Trim())
+              .Append("\n不得把现实系统时间当作剧情时间；没有明确推进依据时保持当前时间和场景。\n\n");
+        }
 
         var usesRolePlayTemplate = role.PromptTemplateVersion >= Role.CurrentPromptTemplateVersion;
         if (usesRolePlayTemplate)
@@ -686,6 +829,21 @@ public class ChatOrchestrator : IChatService
             "- 例如可输出 [[suggested-reply:先去检查]][[suggested-reply:问清楚情况]][[suggested-reply:暂时观察]]。这些是不可见控制标记，不要在正文中解释、编号或复述。\n");
 
         return sb.ToString();
+    }
+
+    internal static string BuildNarrativeContext(
+        StoryRuntimeSnapshot? snapshot,
+        DialogueTurn? turn,
+        IEnumerable<string>? participantNames = null)
+    {
+        if (snapshot is null) return string.Empty;
+        var sceneName = string.IsNullOrWhiteSpace(turn?.SceneNameSnapshot) ? "私聊" : turn.SceneNameSnapshot;
+        var location = string.IsNullOrWhiteSpace(turn?.LocationSnapshot) ? "未明确" : turn.LocationSnapshot;
+        var participants = participantNames is null
+            ? string.Empty
+            : string.Join("、", participantNames.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct());
+        var text = $"剧情时间：{snapshot.DisplayTime}\n场景：{sceneName}\n地点：{location}";
+        return participants.Length == 0 ? text : $"{text}\n当前在场角色：{participants}";
     }
 
     internal static string BuildRetrievalQuery(IReadOnlyList<Message> messages)

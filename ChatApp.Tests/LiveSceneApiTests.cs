@@ -116,6 +116,7 @@ public sealed class LiveSceneApiTests
             await knowledge.ImportAsync(knowledgePath, groupId: group.Id);
 
             var parent = await history.CreateConversationAsync(mainRole.Id, "凯尔希私聊");
+            var runtime = new StoryRuntimeService(factory);
             await history.AddMessageAsync(new Message
             {
                 ConversationId = parent.Id,
@@ -125,13 +126,17 @@ public sealed class LiveSceneApiTests
                 SpeakerNameSnapshot = mainRole.Name
             });
             var triggerText = "（出门开早会）";
+            var dialogueTurn = await runtime.StartTurnAsync(parent.Id);
             var trigger = await history.AddMessageAsync(new Message
             {
                 ConversationId = parent.Id,
                 RoleId = mainRole.Id,
                 Author = MessageAuthor.User,
-                Content = triggerText
+                Content = triggerText,
+                DialogueTurnId = dialogueTurn.Id
             });
+            await runtime.AttachUserMessageAsync(dialogueTurn.Id, trigger.Id);
+            await runtime.ApplyTimeCueAsync(dialogueTurn.Id, triggerText);
 
             var decision = await director.AnalyzePrivateAsync(parent, mainRole, triggerText);
 
@@ -149,7 +154,11 @@ public sealed class LiveSceneApiTests
                 mainRole.Id,
                 [(temporaryRole.Id, SceneParticipantSource.AiIntroduced)],
                 trigger.Id,
-                decision.Location));
+                decision.Location,
+                SceneName: decision.SceneName));
+            Assert.Contains("Day 0 · AM", scene.Title);
+            Assert.Contains("凯尔希", scene.Title);
+            Assert.Contains("阿米娅", scene.Title);
             var groupChat = new GroupChatOrchestrator(
                 configuration,
                 history,
@@ -158,11 +167,12 @@ public sealed class LiveSceneApiTests
                 knowledge,
                 director,
                 lifecycle,
-                NullLogger<GroupChatOrchestrator>.Instance);
+                NullLogger<GroupChatOrchestrator>.Instance,
+                runtime);
             var liveTurn = await groupChat.SendAsync(
                 scene.Id,
                 triggerText,
-                mentionedRoleIds: decision.TargetRoleIds,
+                mentionedRoleIds: [temporaryRole.Id],
                 persistUserMessage: false);
             var liveReply = Assert.Single(liveTurn.Messages);
             Assert.Equal(temporaryRole.Id, liveReply.RoleId);
@@ -171,11 +181,33 @@ public sealed class LiveSceneApiTests
             Assert.DoesNotContain("加入群聊", liveReply.Content);
             Assert.DoesNotContain("角色登场", liveReply.Content);
 
+            var transitionTurn = await groupChat.SendAsync(
+                scene.Id,
+                "和阿米娅一起去休息室。",
+                mentionedRoleIds: [temporaryRole.Id]);
+            Assert.NotNull(transitionTurn.NavigateToConversationId);
+            Assert.NotEqual(scene.Id, transitionTurn.NavigateToConversationId);
+            Assert.Null(await history.GetConversationAsync(scene.Id));
+            scene = (await history.GetConversationAsync(transitionTurn.NavigateToConversationId!.Value))!;
+            Assert.Equal("休息室", scene.SceneLocation);
+            Assert.Contains("阿米娅", scene.Title);
+            Assert.Contains(
+                await history.GetMessagesAsync(scene.Id),
+                message => message.Author == MessageAuthor.User && message.Content.Contains("去休息室"));
+
             await lifecycle.RemoveParticipantAsync(scene.Id, temporaryRole.Id);
-            Assert.Null(await roles.GetAsync(temporaryRole.Id));
+            Assert.NotNull(await roles.GetAsync(temporaryRole.Id));
+            Assert.DoesNotContain("阿米娅", (await history.GetConversationAsync(scene.Id))!.Title);
+            await lifecycle.AddParticipantAsync(scene.Id, temporaryRole.Id, SceneParticipantSource.AiIntroduced);
+            Assert.Single(
+                await roles.GetAllIncludingHiddenAsync(),
+                role => role.Id == temporaryRole.Id && role.IsHiddenSceneRole);
+            Assert.Contains("阿米娅", (await history.GetConversationAsync(scene.Id))!.Title);
+            await lifecycle.RemoveParticipantAsync(scene.Id, temporaryRole.Id);
             Assert.NotNull(await roles.GetAsync(mainRole.Id));
             await lifecycle.CloseAsync(scene.Id, "阿米娅完成早会准备后离场。", "早会结束");
             Assert.Null(await history.GetConversationAsync(scene.Id));
+            Assert.Null(await roles.GetAsync(temporaryRole.Id));
             Assert.NotNull(await roles.GetAsync(mainRole.Id));
             var mergedReply = Assert.Single(
                 await history.GetMessagesAsync(parent.Id),

@@ -966,9 +966,9 @@ public class KnowledgeService : IKnowledgeService
     {
         var file = NormalizeAvatarMatchText(Path.GetFileNameWithoutExtension(document.FileName));
         var score = 0d;
-        if (file == $"立绘{normalizedName}精二") score += 100;
-        else if (file.Contains("精二", StringComparison.OrdinalIgnoreCase)) score += 30;
-        else if (file.Contains("精一", StringComparison.OrdinalIgnoreCase)) score += 20;
+        if (file == $"立绘{normalizedName}精一") score += 100;
+        else if (file.Contains("精一", StringComparison.OrdinalIgnoreCase)) score += 50;
+        else if (file.Contains("精二", StringComparison.OrdinalIgnoreCase)) score += 20;
         if (file.Contains("残余", StringComparison.OrdinalIgnoreCase)) score -= 50;
         score -= NormalizeRelativePath(document.SourceRelativePath).Count(character => character == '/');
         return score;

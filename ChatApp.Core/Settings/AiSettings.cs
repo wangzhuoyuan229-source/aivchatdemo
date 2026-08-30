@@ -90,8 +90,8 @@ public class AiSettings
     /// <summary>Number of adjacent chunks included on either side of a direct hit.</summary>
     public int KnowledgeNeighborRadius { get; set; } = 1;
 
-    /// <summary>Trigger embedding/persistence of a memory batch once this many new messages accumulate.</summary>
-    public int MemoryBatchSize { get; set; } = 50;
+    /// <summary>Legacy compatibility threshold. New story-runtime conversations always summarize every 3 complete turns.</summary>
+    public int MemoryBatchSize { get; set; } = 3;
 
     public bool EnableLongTermMemory { get; set; } = false;
 

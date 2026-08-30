@@ -36,9 +36,11 @@ public class ChatHistoryService : IChatHistoryService
     public async Task<Conversation> CreateConversationAsync(int roleId, string? title = null, CancellationToken ct = default)
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
+        var storySessionId = await ResolveStorySessionIdAsync(db, ct);
         var conv = new Conversation
         {
             RoleId = roleId,
+            StorySessionId = storySessionId,
             Type = ConversationType.Private,
             Title = title ?? $"对话 {DateTime.Now:MM-dd HH:mm}",
             CreatedAt = DateTime.UtcNow,
@@ -57,10 +59,12 @@ public class ChatHistoryService : IChatHistoryService
 
         await using var db = await _factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var storySessionId = await ResolveStorySessionIdAsync(db, ct);
 
         var conv = new Conversation
         {
             RoleId = null,
+            StorySessionId = storySessionId,
             Type = ConversationType.Group,
             Title = string.IsNullOrWhiteSpace(title) ? $"群聊 {DateTime.Now:MM-dd HH:mm}" : title,
             Avatar = avatar?.Trim() ?? string.Empty,
@@ -156,11 +160,70 @@ public class ChatHistoryService : IChatHistoryService
     public async Task<int> DeleteMessagesFromAsync(int conversationId, int messageIdInclusive, CancellationToken ct = default)
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
-        var targets = await db.Messages
+        var targetMessages = await db.Messages
             .Where(m => m.ConversationId == conversationId && m.Id >= messageIdInclusive)
-            .Select(m => m.Id)
+            .Select(m => new { m.Id, m.DialogueTurnId })
             .ToListAsync(ct);
+        var targets = targetMessages.Select(message => message.Id).ToList();
         if (targets.Count == 0) return 0;
+
+        var affectedTurnIds = targetMessages
+            .Where(message => message.DialogueTurnId.HasValue)
+            .Select(message => message.DialogueTurnId!.Value)
+            .Distinct()
+            .ToList();
+        var affectedTurns = await db.DialogueTurns
+            .Where(turn => affectedTurnIds.Contains(turn.Id))
+            .ToListAsync(ct);
+        var invalidatedVectorIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var scope in affectedTurns.GroupBy(turn => new
+                 {
+                     turn.StorySessionId,
+                     turn.MemoryScopeKind,
+                     turn.MemoryScopeId
+                 }))
+        {
+            var firstTurnIndex = scope.Min(turn => turn.TurnIndex);
+            var memories = await db.MemoryEntries
+                .Where(entry => entry.StorySessionId == scope.Key.StorySessionId &&
+                                entry.ScopeKind == scope.Key.MemoryScopeKind &&
+                                entry.ScopeId == scope.Key.MemoryScopeId &&
+                                entry.EndTurnIndex.HasValue &&
+                                entry.EndTurnIndex.Value >= firstTurnIndex)
+                .ToListAsync(ct);
+            var memoryIds = memories.Select(memory => memory.Id).ToList();
+            foreach (var externalId in memories.Select(memory => memory.ExternalId)
+                         .Where(id => !string.IsNullOrWhiteSpace(id)))
+                invalidatedVectorIds.Add(externalId);
+            if (memoryIds.Count > 0)
+            {
+                db.MemoryEntryParticipants.RemoveRange(db.MemoryEntryParticipants
+                    .Where(binding => memoryIds.Contains(binding.MemoryEntryId)));
+                db.MemoryEntries.RemoveRange(memories);
+            }
+
+            var checkpoint = await db.MemoryCheckpoints.FirstOrDefaultAsync(item =>
+                item.StorySessionId == scope.Key.StorySessionId &&
+                item.ScopeKind == scope.Key.MemoryScopeKind &&
+                item.ScopeId == scope.Key.MemoryScopeId, ct);
+            if (checkpoint is not null && checkpoint.LastSummarizedTurnIndex >= firstTurnIndex)
+            {
+                var previousEnd = await db.MemoryEntries.AsNoTracking()
+                    .Where(entry => entry.StorySessionId == scope.Key.StorySessionId &&
+                                    entry.ScopeKind == scope.Key.MemoryScopeKind &&
+                                    entry.ScopeId == scope.Key.MemoryScopeId &&
+                                    entry.EndTurnIndex.HasValue &&
+                                    entry.EndTurnIndex.Value < firstTurnIndex)
+                    .MaxAsync(entry => (int?)entry.EndTurnIndex, ct);
+                checkpoint.LastSummarizedTurnIndex = previousEnd ?? -1;
+            }
+        }
+
+        foreach (var turn in affectedTurns)
+        {
+            turn.Status = DialogueTurnStatus.Abandoned;
+            turn.CompletedAt = null;
+        }
 
         var attachments = await db.MessageAttachments.Where(a => targets.Contains(a.MessageId)).ToListAsync(ct);
         var storageKeys = attachments.Select(a => a.StorageKey).ToList();
@@ -168,6 +231,24 @@ public class ChatHistoryService : IChatHistoryService
         db.Messages.RemoveRange(db.Messages.Where(m => targets.Contains(m.Id)));
         await db.SaveChangesAsync(ct);
         DeleteAttachmentFiles(storageKeys);
+        if (_vectors is not null)
+        {
+            foreach (var vectorId in invalidatedVectorIds)
+            {
+                try
+                {
+                    await _vectors.DeleteAsync(vectorId, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to delete invalidated memory vector {VectorId}.", vectorId);
+                }
+            }
+        }
         return targets.Count;
     }
 
@@ -199,6 +280,7 @@ public class ChatHistoryService : IChatHistoryService
         var attachments = await db.MessageAttachments.Where(a => messageIds.Contains(a.MessageId)).ToListAsync(ct);
         var storageKeys = attachments.Select(a => a.StorageKey).ToList();
         var memories = await db.MemoryEntries.Where(m => m.ConversationId == conversationId).ToListAsync(ct);
+        var memoryIds = memories.Select(memory => memory.Id).ToList();
         var memoryVectorIds = memories.Select(m => m.ExternalId)
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .Distinct(StringComparer.Ordinal)
@@ -206,6 +288,8 @@ public class ChatHistoryService : IChatHistoryService
         db.MessageAttachments.RemoveRange(attachments);
         db.Messages.RemoveRange(db.Messages.Where(m => m.ConversationId == conversationId));
         db.ConversationMembers.RemoveRange(db.ConversationMembers.Where(m => m.ConversationId == conversationId));
+        db.MemoryEntryParticipants.RemoveRange(
+            db.MemoryEntryParticipants.Where(binding => memoryIds.Contains(binding.MemoryEntryId)));
         db.MemoryEntries.RemoveRange(memories);
         db.Conversations.Remove(conv);
         await db.SaveChangesAsync(ct);
@@ -252,5 +336,15 @@ public class ChatHistoryService : IChatHistoryService
                 // Database state is authoritative; stale files may be cleaned manually.
             }
         }
+    }
+
+    private static async Task<int> ResolveStorySessionIdAsync(AppDbContext db, CancellationToken ct)
+    {
+        var story = await db.StorySessions.OrderBy(item => item.Id).FirstOrDefaultAsync(ct);
+        if (story is not null) return story.Id;
+        story = new StorySession();
+        db.StorySessions.Add(story);
+        await db.SaveChangesAsync(ct);
+        return story.Id;
     }
 }

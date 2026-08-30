@@ -22,11 +22,20 @@ public interface IMemoryService
         string query,
         CancellationToken ct = default);
 
+    /// <summary>Returns pending role-scoped context without invoking embedding or a remote model.</summary>
+    Task<string> GetUnsummarizedContextAsync(
+        int conversationId,
+        int roleId,
+        CancellationToken ct = default) => Task.FromResult(string.Empty);
+
     /// <summary>Persists a shared memory and records which role triggered it.</summary>
     Task RememberAsync(int sourceRoleId, int? conversationId, string content, CancellationToken ct = default);
 
     /// <summary>Processes the latest messages of a conversation, embedding new memories if the batch threshold is reached.</summary>
     Task ProcessConversationAsync(int conversationId, CancellationToken ct = default);
+
+    /// <summary>Invalidates every derived memory whose summarized range contains or follows this turn.</summary>
+    Task InvalidateFromTurnAsync(int dialogueTurnId, CancellationToken ct = default) => Task.CompletedTask;
 
     /// <summary>Recalls the Top-K most relevant fragments from the shared memory pool.</summary>
     Task<IReadOnlyList<VectorSearchHit>> RecallSharedAsync(string query, CancellationToken ct = default);

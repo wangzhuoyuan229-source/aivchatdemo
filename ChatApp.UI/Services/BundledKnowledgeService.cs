@@ -308,11 +308,11 @@ public sealed class BundledKnowledgeService
                         ? 900d
                         : 0d;
                 var fileScore = file.Contains(normalizedName, StringComparison.OrdinalIgnoreCase) ? 500d : 0d;
-                var artworkScore = file == $"立绘{normalizedName}精二"
+                var artworkScore = file == $"立绘{normalizedName}精一"
                     ? 100d
-                    : file.Contains("精二", StringComparison.OrdinalIgnoreCase)
-                        ? 30d
-                        : file.Contains("精一", StringComparison.OrdinalIgnoreCase) ? 20d : 0d;
+                    : file.Contains("精一", StringComparison.OrdinalIgnoreCase)
+                        ? 50d
+                        : file.Contains("精二", StringComparison.OrdinalIgnoreCase) ? 20d : 0d;
                 if (file.Contains("残余", StringComparison.OrdinalIgnoreCase)) artworkScore -= 50;
                 var depthPenalty = segments.Length;
                 return new

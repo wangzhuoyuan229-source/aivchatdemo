@@ -28,6 +28,7 @@ public class GroupChatOrchestrator : IGroupChatService
     private readonly ISceneDirectorService _sceneDirector;
     private readonly ISceneLifecycleService _sceneLifecycle;
     private readonly ILogger<GroupChatOrchestrator> _logger;
+    private readonly IStoryRuntimeService? _storyRuntime;
 
     /// <summary>Per-conversation+role knowledge recall dedup (3.3).</summary>
     private readonly ScopedQueryCache<KnowledgeRetrievalResult> _knowledgeCache = new();
@@ -40,7 +41,8 @@ public class GroupChatOrchestrator : IGroupChatService
         IKnowledgeService knowledge,
         ISceneDirectorService sceneDirector,
         ISceneLifecycleService sceneLifecycle,
-        ILogger<GroupChatOrchestrator> logger)
+        ILogger<GroupChatOrchestrator> logger,
+        IStoryRuntimeService? storyRuntime = null)
     {
         _config = config;
         _history = history;
@@ -50,6 +52,7 @@ public class GroupChatOrchestrator : IGroupChatService
         _sceneDirector = sceneDirector;
         _sceneLifecycle = sceneLifecycle;
         _logger = logger;
+        _storyRuntime = storyRuntime;
     }
 
     public async Task<GroupChatTurnResult> SendAsync(
@@ -72,25 +75,121 @@ public class GroupChatOrchestrator : IGroupChatService
         if (conv.Type != ConversationType.Group)
             throw new InvalidOperationException("该会话不是群聊。");
 
-        SceneDecision? sceneDecision = null;
-        if (conv.Origin == ConversationOrigin.AutoScene)
+        DialogueTurn? dialogueTurn = null;
+        StoryRuntimeSnapshot? storySnapshot = null;
+        int? transitionedConversationId = null;
+        try
         {
-            sceneDecision = await _sceneDirector.AnalyzeSceneAsync(conv, userText, ct);
-            foreach (var roleId in sceneDecision.EnteringRoleIds)
+            SceneDecision? sceneDecision = null;
+            if (conv.Origin == ConversationOrigin.AutoScene)
             {
-                var enteringRole = await _roles.GetAsync(roleId, ct);
-                var source = enteringRole is not null && userText.Contains(enteringRole.Name, StringComparison.OrdinalIgnoreCase)
-                    ? SceneParticipantSource.UserIntroduced
-                    : SceneParticipantSource.AiIntroduced;
-                await _sceneLifecycle.AddParticipantAsync(conversationId, roleId, source, ct);
+                sceneDecision = await _sceneDirector.AnalyzeSceneAsync(conv, userText, ct);
+                var hasLocationTransition = SceneDirectorService.TryInferLocationTransition(
+                    userText,
+                    conv.SceneLocation,
+                    out var transitionLocation);
+                var shouldCreateNewScene = sceneDecision.EnteringRoleIds.Count > 0 || hasLocationTransition;
+                if (shouldCreateNewScene)
+                {
+                    var enteringGuests = new List<(int RoleId, SceneParticipantSource Source)>();
+                    foreach (var roleId in sceneDecision.EnteringRoleIds)
+                    {
+                        var enteringRole = await _roles.GetAsync(roleId, ct);
+                        var source = enteringRole is not null &&
+                                     userText.Contains(enteringRole.Name, StringComparison.OrdinalIgnoreCase)
+                            ? SceneParticipantSource.UserIntroduced
+                            : SceneParticipantSource.AiIntroduced;
+                        enteringGuests.Add((roleId, source));
+                    }
+
+                    var nextLocation = hasLocationTransition
+                        ? transitionLocation
+                        : string.IsNullOrWhiteSpace(sceneDecision.Location)
+                            ? conv.SceneLocation
+                            : sceneDecision.Location;
+                    var nextSceneName = hasLocationTransition
+                        ? SceneDirectorService.InferSceneName(userText, nextLocation)
+                        : string.IsNullOrWhiteSpace(sceneDecision.SceneName)
+                            ? conv.SceneName
+                            : sceneDecision.SceneName;
+                    var leavingRoleIds = hasLocationTransition
+                        ? sceneDecision.LeavingRoleIds.Except(sceneDecision.TargetRoleIds).ToList()
+                        : sceneDecision.LeavingRoleIds;
+                    var transitioned = await _sceneLifecycle.TransitionAsync(new SceneTransitionRequest(
+                        conversationId,
+                        enteringGuests,
+                        leavingRoleIds,
+                        nextLocation,
+                        nextSceneName,
+                        sceneDecision.EnteringRoleIds.Count > 0 && hasLocationTransition
+                            ? "新角色加入并转换地点"
+                            : hasLocationTransition
+                                ? "对话转换到新地点"
+                                : "新角色加入当前剧情"), ct);
+                    conversationId = transitioned.Id;
+                    transitionedConversationId = transitioned.Id;
+                    conv = transitioned;
+                    sceneDecision = sceneDecision with
+                    {
+                        Action = SceneAction.Continue,
+                        EnteringRoleIds = Array.Empty<int>(),
+                        LeavingRoleIds = Array.Empty<int>(),
+                        Location = nextLocation,
+                        SceneName = nextSceneName
+                    };
+                }
+                else
+                {
+                    foreach (var roleId in sceneDecision.LeavingRoleIds)
+                        await _sceneLifecycle.RemoveParticipantAsync(conversationId, roleId, ct);
+                    if (!string.IsNullOrWhiteSpace(sceneDecision.Location) ||
+                        !string.IsNullOrWhiteSpace(sceneDecision.SceneName))
+                    {
+                        await _sceneLifecycle.UpdateSceneAsync(
+                            conversationId,
+                            sceneDecision.SceneName,
+                            sceneDecision.Location,
+                            ct);
+                    }
+                    conv = await _history.GetConversationAsync(conversationId, ct) ?? conv;
+                }
+                mentionedRoleIds = (mentionedRoleIds ?? Array.Empty<int>())
+                    .Concat(sceneDecision.TargetRoleIds).Distinct().ToList();
             }
-            foreach (var roleId in sceneDecision.LeavingRoleIds)
-                await _sceneLifecycle.RemoveParticipantAsync(conversationId, roleId, ct);
-            if (!string.IsNullOrWhiteSpace(sceneDecision.Location) && sceneDecision.Location != conv.SceneLocation)
-                await _sceneLifecycle.UpdateLocationAsync(conversationId, sceneDecision.Location, ct);
-            mentionedRoleIds = (mentionedRoleIds ?? Array.Empty<int>())
-                .Concat(sceneDecision.TargetRoleIds).Distinct().ToList();
-        }
+
+            if (_storyRuntime is not null)
+            {
+                var initialSnapshot = await _storyRuntime.GetForConversationAsync(conversationId, ct);
+                dialogueTurn = persistUserMessage
+                    ? await _storyRuntime.StartTurnAsync(conversationId, ct)
+                    : await _storyRuntime.AttachOpenTurnAsync(initialSnapshot.StorySessionId, conversationId, ct);
+                storySnapshot = initialSnapshot;
+            }
+
+            // Persist a transition-triggering message directly in the newly created
+            // scene so time snapshots and pending context never remain on the old scene.
+            if (persistUserMessage)
+            {
+                var userMessage = await _history.AddMessageAsync(new Message
+                {
+                    ConversationId = conversationId,
+                    RoleId = 0,
+                    Author = MessageAuthor.User,
+                    Content = userText,
+                    SceneSessionId = conv.SceneSessionId,
+                    DialogueTurnId = dialogueTurn?.Id,
+                    NarrativeDayIndex = storySnapshot?.DayIndex,
+                    NarrativePeriod = storySnapshot?.Period,
+                    NarrativeMinuteOfDay = storySnapshot?.MinuteOfDay,
+                    SceneNameSnapshot = dialogueTurn?.SceneNameSnapshot ?? conv.SceneName,
+                    TokenEstimate = EstimateTokens(userText, settings)
+                }, ct);
+                if (_storyRuntime is not null && dialogueTurn is not null)
+                    await _storyRuntime.AttachUserMessageAsync(dialogueTurn.Id, userMessage.Id, ct);
+            }
+            if (_storyRuntime is not null && dialogueTurn is not null)
+                storySnapshot = await _storyRuntime.ApplyTimeCueAsync(dialogueTurn.Id, userText, ct);
+            conv = await _history.GetConversationAsync(conversationId, ct) ?? conv;
 
         var members = await _history.GetMembersAsync(conversationId, ct);
         if (members.Count == 0)
@@ -108,20 +207,6 @@ public class GroupChatOrchestrator : IGroupChatService
         }
         if (rolesById.Count == 0)
             throw new InvalidOperationException("群聊成员角色均不存在。");
-
-        // 1. Persist user message (RoleId = 0 = "no specific role" for user).
-        if (persistUserMessage)
-        {
-            await _history.AddMessageAsync(new Message
-            {
-                ConversationId = conversationId,
-                RoleId = 0,
-                Author = MessageAuthor.User,
-                Content = userText,
-                SceneSessionId = conv.SceneSessionId,
-                TokenEstimate = EstimateTokens(userText, settings)
-            }, ct);
-        }
 
         // 2. Build the group transcript (recent window, including the user message just added).
         var window = await _history.GetMessagesAsync(conversationId, settings.ContextWindowSize, ct);
@@ -208,7 +293,11 @@ public class GroupChatOrchestrator : IGroupChatService
                     memoryContext.LongTermMemories,
                     knowledgeResult,
                     knowledgeResult.ImageHits,
-                    memoryContext.UnsummarizedContext)
+                    memoryContext.UnsummarizedContext,
+                    ChatOrchestrator.BuildNarrativeContext(
+                        storySnapshot,
+                        dialogueTurn,
+                        rolesById.Values.Select(item => item.Name)))
                 + BuildGroupRules(role, rolesById, settings.GroupChat, conv.Origin == ConversationOrigin.AutoScene);
             var skHistory = new ChatHistory(systemPrompt);
             skHistory.AddUserMessage(transcript + $"\n\n请以 {role.Name} 的身份发言。");
@@ -250,6 +339,13 @@ public class GroupChatOrchestrator : IGroupChatService
                 SpeakerNameSnapshot = role.Name,
                 SpeakerAvatarSnapshot = role.Avatar,
                 SceneSessionId = conv.SceneSessionId,
+                DialogueTurnId = dialogueTurn?.Id,
+                NarrativeDayIndex = storySnapshot?.DayIndex,
+                NarrativePeriod = storySnapshot?.Period,
+                NarrativeMinuteOfDay = storySnapshot?.MinuteOfDay,
+                SceneNameSnapshot = string.IsNullOrWhiteSpace(conv.SceneName)
+                    ? dialogueTurn?.SceneNameSnapshot ?? "当前场景"
+                    : conv.SceneName,
                 TokenEstimate = EstimateTokens(reply, settings),
                 Attachments = attachments.ToList()
             }, ct);
@@ -261,10 +357,16 @@ public class GroupChatOrchestrator : IGroupChatService
             transcript += $"\n[{role.Name}] {ChatOrchestrator.FormatMessageForContext(msg)}";
         }
 
-        if (settings.EnableLongTermMemory)
+        if (_storyRuntime is not null && dialogueTurn is not null)
+            await _storyRuntime.CompleteTurnAsync(dialogueTurn.Id, ct);
+
+        try
         {
-            try { await _memory.ProcessConversationAsync(conversationId, ct); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Shared memory extraction failed for group conversation {Id}.", conversationId); }
+            await _memory.ProcessConversationAsync(conversationId, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Shared memory extraction failed for group conversation {Id}.", conversationId);
         }
 
         progress?.Report(new TurnFinished());
@@ -279,7 +381,14 @@ public class GroupChatOrchestrator : IGroupChatService
                 await IndexSceneSummaryAsync(conv, closed.ParentConversationId, summary, ct);
             return new GroupChatTurnResult(results, closed.ParentConversationId, SceneClosed: true);
         }
-        return new GroupChatTurnResult(results);
+        return new GroupChatTurnResult(results, transitionedConversationId);
+        }
+        catch
+        {
+            if (_storyRuntime is not null && dialogueTurn is not null)
+                await _storyRuntime.AbandonTurnAsync(dialogueTurn.Id, CancellationToken.None);
+            throw;
+        }
     }
 
     private async Task<MemoryReplyContext> PrepareMemoryContextBestEffortAsync(
@@ -301,7 +410,16 @@ public class GroupChatOrchestrator : IGroupChatService
             _logger.LogWarning(ex,
                 "Reply memory preparation failed for role {RoleId}; using regular group transcript.",
                 roleId);
-            return new MemoryReplyContext(Array.Empty<VectorSearchHit>(), string.Empty);
+            try
+            {
+                var pending = await _memory.GetUnsummarizedContextAsync(conversationId, roleId, ct);
+                return new MemoryReplyContext(Array.Empty<VectorSearchHit>(), pending);
+            }
+            catch (Exception fallbackEx)
+            {
+                _logger.LogWarning(fallbackEx, "Pending group context fallback failed for role {RoleId}.", roleId);
+                return new MemoryReplyContext(Array.Empty<VectorSearchHit>(), string.Empty);
+            }
         }
     }
 

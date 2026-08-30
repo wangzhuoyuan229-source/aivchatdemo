@@ -16,6 +16,7 @@ namespace ChatApp.AI.SemanticKernel;
 /// <summary>Long-term memory: batches conversation history, embeds fragments and recalls them (F4).</summary>
 public class MemoryService : IMemoryService
 {
+    private const int CompleteTurnsPerMemory = 3;
     private const string SharedScope = "memory:shared";
     private const string SourceRoleIdKey = "sourceRoleId";
     private const string SourceRoleNameKey = "sourceRoleName";
@@ -53,66 +54,139 @@ public class MemoryService : IMemoryService
     {
         var settings = await _config.LoadAsync(ct);
         IReadOnlyList<VectorSearchHit> memories = Array.Empty<VectorSearchHit>();
-        if (settings.EnableLongTermMemory)
+        try
         {
-            try
-            {
+            if (settings.EnableLongTermMemory || await ConversationUsesTrackedTurnsAsync(conversationId, ct))
                 await ProcessConversationAsync(conversationId, ct);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex,
-                    "Memory extraction failed before role {RoleId} reply; retaining unsummarized context.",
-                    roleId);
-            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "Memory extraction failed before role {RoleId} reply; retaining unsummarized context.",
+                roleId);
+        }
 
-            try
-            {
-                memories = await RecallSharedAsync(query, ct);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex,
-                    "Memory recall failed before role {RoleId} reply; retaining unsummarized context.",
-                    roleId);
-            }
+        try
+        {
+            memories = await RecallVisibleAsync(query, roleId, settings.MemoryTopK, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "Memory recall failed before role {RoleId} reply; retaining unsummarized context.",
+                roleId);
         }
 
         var unsummarizedContext = await BuildUnsummarizedContextAsync(conversationId, roleId, ct);
         return new MemoryReplyContext(memories, unsummarizedContext);
     }
 
+    public Task<string> GetUnsummarizedContextAsync(
+        int conversationId,
+        int roleId,
+        CancellationToken ct = default) => BuildUnsummarizedContextAsync(conversationId, roleId, ct);
+
+    private async Task<bool> ConversationUsesTrackedTurnsAsync(int conversationId, CancellationToken ct)
+    {
+        var conversation = await _history.GetConversationAsync(conversationId, ct);
+        return conversation is not null && await HasTrackedTurnsAsync(conversation, ct);
+    }
+
     public async Task RememberAsync(int sourceRoleId, int? conversationId, string content, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(content)) return;
-        var vector = await _embedding.EmbedAsync(content, ct);
         var externalId = $"mem:{sourceRoleId}:{Guid.NewGuid():N}";
-        await _vectors.UpsertAsync(new VectorRecord
-        {
-            Id = externalId,
-            Scope = SharedScope,
-            Content = content,
-            Embedding = vector,
-            Metadata = new Dictionary<string, string> { [SourceRoleIdKey] = sourceRoleId.ToString() }
-        }, ct);
-
         await using var db = await _factory.CreateDbContextAsync(ct);
-        db.MemoryEntries.Add(new MemoryEntry
+        var entry = new MemoryEntry
         {
             RoleId = sourceRoleId,
             ConversationId = conversationId,
+            ScopeKind = MemoryScopeKind.PrivateRole,
+            ScopeId = sourceRoleId,
             Content = content,
-            ExternalId = externalId
+            ExternalId = externalId,
+            IndexStatus = MemoryIndexStatus.Pending
+        };
+        db.MemoryEntries.Add(entry);
+        await db.SaveChangesAsync(ct);
+        db.MemoryEntryParticipants.Add(new MemoryEntryParticipant
+        {
+            MemoryEntryId = entry.Id,
+            RoleId = sourceRoleId
         });
         await db.SaveChangesAsync(ct);
+
+        await TryIndexPersistedMemoryAsync(entry.Id, ct);
+        _recallCache.InvalidateScope(SharedScope);
+    }
+
+    public async Task InvalidateFromTurnAsync(int dialogueTurnId, CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var turn = await db.DialogueTurns.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.Id == dialogueTurnId, ct);
+        if (turn is null) return;
+
+        var entries = await db.MemoryEntries
+            .Where(entry => entry.StorySessionId == turn.StorySessionId &&
+                            entry.ScopeKind == turn.MemoryScopeKind &&
+                            entry.ScopeId == turn.MemoryScopeId &&
+                            entry.EndTurnIndex.HasValue &&
+                            entry.EndTurnIndex.Value >= turn.TurnIndex)
+            .ToListAsync(ct);
+        var memoryIds = entries.Select(entry => entry.Id).ToList();
+        var vectorIds = entries.Select(entry => entry.ExternalId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (memoryIds.Count > 0)
+        {
+            db.MemoryEntryParticipants.RemoveRange(db.MemoryEntryParticipants
+                .Where(binding => memoryIds.Contains(binding.MemoryEntryId)));
+            db.MemoryEntries.RemoveRange(entries);
+        }
+
+        var checkpoint = await db.MemoryCheckpoints.FirstOrDefaultAsync(item =>
+            item.StorySessionId == turn.StorySessionId &&
+            item.ScopeKind == turn.MemoryScopeKind &&
+            item.ScopeId == turn.MemoryScopeId, ct);
+        if (checkpoint is not null && checkpoint.LastSummarizedTurnIndex >= turn.TurnIndex)
+        {
+            var previousEnd = await db.MemoryEntries.AsNoTracking()
+                .Where(entry => entry.StorySessionId == turn.StorySessionId &&
+                                entry.ScopeKind == turn.MemoryScopeKind &&
+                                entry.ScopeId == turn.MemoryScopeId &&
+                                entry.EndTurnIndex.HasValue &&
+                                entry.EndTurnIndex.Value < turn.TurnIndex)
+                .MaxAsync(entry => (int?)entry.EndTurnIndex, ct);
+            checkpoint.LastSummarizedTurnIndex = previousEnd ?? -1;
+        }
+
+        await db.SaveChangesAsync(ct);
+        foreach (var vectorId in vectorIds)
+        {
+            try
+            {
+                await _vectors.DeleteAsync(vectorId, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to delete invalidated memory vector {VectorId}.", vectorId);
+            }
+        }
         _recallCache.InvalidateScope(SharedScope);
     }
 
@@ -143,6 +217,19 @@ public class MemoryService : IMemoryService
 
         var storedCount = await CompressOversizedAutomaticMemoriesAsync(
             conversationId, settings, summaryChat, summaryKernel, ct);
+
+        if (await HasTrackedTurnsAsync(conv, ct))
+        {
+            storedCount += await ProcessCompletedTurnsAsync(
+                conv, settings, summaryChat, summaryKernel, ct);
+            if (storedCount > 0)
+            {
+                _recallCache.InvalidateScope(SharedScope);
+                _logger.LogInformation("Stored or indexed {Count} three-turn memories for conversation {Id}.",
+                    storedCount, conversationId);
+            }
+            return;
+        }
 
         var newer = await _history.GetMessagesAsync(conversationId, int.MaxValue, ct);
         var pending = newer.Where(m => m.Id > lastId).ToList();
@@ -187,6 +274,106 @@ public class MemoryService : IMemoryService
         var enrichedHits = await AddSourceRoleMetadataAsync(hits, ct);
         _recallCache.Set(SharedScope, key, enrichedHits);
         return enrichedHits;
+    }
+
+    private async Task<IReadOnlyList<VectorSearchHit>> RecallVisibleAsync(
+        string query,
+        int roleId,
+        int topK,
+        CancellationToken ct)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var participantMemoryIds = db.MemoryEntryParticipants
+            .Where(binding => binding.RoleId == roleId)
+            .Select(binding => binding.MemoryEntryId);
+        var eligible = await db.MemoryEntries.AsNoTracking()
+            .Where(entry => entry.RoleId == roleId || participantMemoryIds.Contains(entry.Id))
+            .OrderByDescending(entry => entry.Id)
+            .Take(Math.Max(20, topK * 4))
+            .ToListAsync(ct);
+        if (eligible.Count == 0) return Array.Empty<VectorSearchHit>();
+
+        var limit = Math.Clamp(topK, 1, 50);
+        var indexedIds = eligible
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.ExternalId))
+            .Select(entry => entry.ExternalId)
+            .ToHashSet(StringComparer.Ordinal);
+        var hits = new List<VectorSearchHit>();
+        if (!string.IsNullOrWhiteSpace(query) && indexedIds.Count > 0)
+        {
+            try
+            {
+                var qv = await _embedding.EmbedAsync(query, ct);
+                hits.AddRange(await _vectors.SearchAsync(
+                    qv,
+                    SharedScope,
+                    limit,
+                    minScore: 0,
+                    allowedIds: indexedIds,
+                    ct: ct));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Vector memory recall failed; using persisted recent memories.");
+            }
+        }
+
+        var byExternalId = eligible
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.ExternalId))
+            .ToDictionary(entry => entry.ExternalId, StringComparer.Ordinal);
+        var selectedIds = hits.Select(hit => hit.Record.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var entry in eligible)
+        {
+            if (hits.Count >= limit) break;
+            if (!string.IsNullOrWhiteSpace(entry.ExternalId) && selectedIds.Contains(entry.ExternalId)) continue;
+            var roleName = await db.Roles.AsNoTracking()
+                .Where(role => role.Id == entry.RoleId)
+                .Select(role => role.Name)
+                .FirstOrDefaultAsync(ct) ?? entry.ParticipantNamesSnapshot;
+            hits.Add(new VectorSearchHit
+            {
+                Score = 0,
+                Record = new VectorRecord
+                {
+                    Id = string.IsNullOrWhiteSpace(entry.ExternalId) ? $"db-memory:{entry.Id}" : entry.ExternalId,
+                    Scope = SharedScope,
+                    Content = entry.Content,
+                    Metadata = new Dictionary<string, string>
+                    {
+                        [SourceRoleIdKey] = entry.RoleId.ToString(),
+                        [SourceRoleNameKey] = string.IsNullOrWhiteSpace(roleName) ? $"角色 #{entry.RoleId}" : roleName
+                    }
+                }
+            });
+        }
+        return await AddSourceRoleMetadataBestEffortAsync(hits.Take(limit).ToList(), byExternalId, ct);
+    }
+
+    private async Task<IReadOnlyList<VectorSearchHit>> AddSourceRoleMetadataBestEffortAsync(
+        IReadOnlyList<VectorSearchHit> hits,
+        IReadOnlyDictionary<string, MemoryEntry> entries,
+        CancellationToken ct)
+    {
+        var roleIds = entries.Values.Select(entry => entry.RoleId).Distinct().ToList();
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var roleNames = await db.Roles.AsNoTracking()
+            .Where(role => roleIds.Contains(role.Id))
+            .ToDictionaryAsync(role => role.Id, role => role.Name, ct);
+        foreach (var hit in hits)
+        {
+            if (!entries.TryGetValue(hit.Record.Id, out var entry)) continue;
+            hit.Record.Metadata[SourceRoleIdKey] = entry.RoleId.ToString();
+            hit.Record.Metadata[SourceRoleNameKey] = roleNames.GetValueOrDefault(
+                entry.RoleId,
+                string.IsNullOrWhiteSpace(entry.ParticipantNamesSnapshot)
+                    ? $"角色 #{entry.RoleId}"
+                    : entry.ParticipantNamesSnapshot);
+        }
+        return hits;
     }
 
     private async Task<IReadOnlyList<VectorSearchHit>> AddSourceRoleMetadataAsync(
@@ -264,6 +451,8 @@ public class MemoryService : IMemoryService
         if (entry is null) return;
         if (!string.IsNullOrEmpty(entry.ExternalId))
             await _vectors.DeleteAsync(entry.ExternalId, ct);
+        db.MemoryEntryParticipants.RemoveRange(
+            db.MemoryEntryParticipants.Where(binding => binding.MemoryEntryId == entry.Id));
         db.MemoryEntries.Remove(entry);
         await db.SaveChangesAsync(ct);
         _recallCache.InvalidateScope(SharedScope);
@@ -273,6 +462,8 @@ public class MemoryService : IMemoryService
     {
         await _vectors.DeleteByScopeAsync(SharedScope, ct);
         await using var db = await _factory.CreateDbContextAsync(ct);
+        db.MemoryEntryParticipants.RemoveRange(db.MemoryEntryParticipants);
+        db.MemoryCheckpoints.RemoveRange(db.MemoryCheckpoints);
         db.MemoryEntries.RemoveRange(db.MemoryEntries);
         await db.SaveChangesAsync(ct);
         _recallCache.InvalidateScope(SharedScope);
@@ -303,6 +494,11 @@ public class MemoryService : IMemoryService
     {
         var conversation = await _history.GetConversationAsync(conversationId, ct);
         if (conversation is null) return string.Empty;
+        if (conversation.StorySessionId is int storySessionId)
+        {
+            var tracked = await BuildTrackedUnsummarizedContextAsync(conversation, storySessionId, roleId, ct);
+            if (tracked.HasTrackedTurns) return tracked.Context;
+        }
         var lastId = await ReadProgressAsync($"memconv:{conversationId}", ct);
         var pending = (await _history.GetMessagesAsync(conversationId, int.MaxValue, ct))
             .Where(message => message.Id > lastId && message.Author != MessageAuthor.System);
@@ -318,6 +514,48 @@ public class MemoryService : IMemoryService
             .Select(role => role.Name)
             .FirstOrDefaultAsync(ct) ?? $"角色 #{roleId}";
         return FormatUnsummarizedContext(pending.ToList(), roleName);
+    }
+
+    private async Task<(bool HasTrackedTurns, string Context)> BuildTrackedUnsummarizedContextAsync(
+        Conversation conversation,
+        int storySessionId,
+        int roleId,
+        CancellationToken ct)
+    {
+        var (scopeKind, scopeId) = ResolveMemoryScope(conversation);
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var hasTrackedTurns = await db.DialogueTurns.AnyAsync(turn =>
+            turn.StorySessionId == storySessionId &&
+            turn.MemoryScopeKind == scopeKind &&
+            turn.MemoryScopeId == scopeId,
+            ct);
+        if (!hasTrackedTurns) return (false, string.Empty);
+        var checkpoint = await db.MemoryCheckpoints.AsNoTracking().FirstOrDefaultAsync(item =>
+            item.StorySessionId == storySessionId && item.ScopeKind == scopeKind && item.ScopeId == scopeId, ct);
+        var lastTurnIndex = checkpoint?.LastSummarizedTurnIndex ?? -1;
+        var turnIds = await db.DialogueTurns.AsNoTracking()
+            .Where(turn => turn.StorySessionId == storySessionId &&
+                           turn.MemoryScopeKind == scopeKind &&
+                           turn.MemoryScopeId == scopeId &&
+                           turn.Status != DialogueTurnStatus.Abandoned &&
+                           turn.TurnIndex > lastTurnIndex)
+            .OrderBy(turn => turn.TurnIndex)
+            .Select(turn => turn.Id)
+            .ToListAsync(ct);
+        var messages = turnIds.Count == 0
+            ? new List<Message>()
+            : await db.Messages.AsNoTracking()
+                .Where(message => message.DialogueTurnId.HasValue && turnIds.Contains(message.DialogueTurnId.Value) &&
+                                  message.Author != MessageAuthor.System)
+                .OrderBy(message => message.Id)
+                .ToListAsync(ct);
+        if (conversation.Type == ConversationType.Group)
+            messages = messages.Where(message => message.Author == MessageAuthor.User || message.RoleId == roleId).ToList();
+        var roleName = await db.Roles.AsNoTracking()
+            .Where(role => role.Id == roleId)
+            .Select(role => role.Name)
+            .FirstOrDefaultAsync(ct) ?? $"角色 #{roleId}";
+        return (true, FormatUnsummarizedContext(messages, roleName));
     }
 
     internal static string FormatUnsummarizedContext(
@@ -350,6 +588,285 @@ public class MemoryService : IMemoryService
             ? context
             : $"（较早的{lines.Count - selected.Count}条未总结消息因上下文长度限制未展开）\n{context}";
     }
+
+    private async Task<bool> HasTrackedTurnsAsync(Conversation conversation, CancellationToken ct)
+    {
+        if (conversation.StorySessionId is not int storySessionId) return false;
+        var (scopeKind, scopeId) = ResolveMemoryScope(conversation);
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        return await db.DialogueTurns.AnyAsync(turn =>
+            turn.StorySessionId == storySessionId &&
+            turn.MemoryScopeKind == scopeKind &&
+            turn.MemoryScopeId == scopeId,
+            ct);
+    }
+
+    private async Task<int> ProcessCompletedTurnsAsync(
+        Conversation conversation,
+        AiSettings settings,
+        IChatCompletionService? summaryChat,
+        Kernel? summaryKernel,
+        CancellationToken ct)
+    {
+        if (conversation.StorySessionId is not int storySessionId) return 0;
+        var (scopeKind, scopeId) = ResolveMemoryScope(conversation);
+        var stored = 0;
+        while (true)
+        {
+            await using var db = await _factory.CreateDbContextAsync(ct);
+            var checkpoint = await db.MemoryCheckpoints.FirstOrDefaultAsync(item =>
+                item.StorySessionId == storySessionId && item.ScopeKind == scopeKind && item.ScopeId == scopeId, ct);
+            if (checkpoint is null)
+            {
+                checkpoint = new MemoryCheckpoint
+                {
+                    StorySessionId = storySessionId,
+                    ScopeKind = scopeKind,
+                    ScopeId = scopeId
+                };
+                db.MemoryCheckpoints.Add(checkpoint);
+                await db.SaveChangesAsync(ct);
+            }
+
+            var turns = await db.DialogueTurns.AsNoTracking()
+                .Where(turn => turn.StorySessionId == storySessionId &&
+                               turn.MemoryScopeKind == scopeKind &&
+                               turn.MemoryScopeId == scopeId &&
+                               turn.Status == DialogueTurnStatus.Completed &&
+                               turn.TurnIndex > checkpoint.LastSummarizedTurnIndex)
+                .OrderBy(turn => turn.TurnIndex)
+                .Take(CompleteTurnsPerMemory)
+                .ToListAsync(ct);
+            if (turns.Count < CompleteTurnsPerMemory) break;
+            stored += await PersistThreeTurnMemoryAsync(
+                conversation,
+                checkpoint,
+                turns,
+                settings,
+                summaryChat,
+                summaryKernel,
+                ct);
+        }
+        return stored;
+    }
+
+    private async Task<int> PersistThreeTurnMemoryAsync(
+        Conversation conversation,
+        MemoryCheckpoint checkpoint,
+        IReadOnlyList<DialogueTurn> turns,
+        AiSettings settings,
+        IChatCompletionService? summaryChat,
+        Kernel? summaryKernel,
+        CancellationToken ct)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var start = turns[0];
+        var end = turns[^1];
+        var existing = await db.MemoryEntries.FirstOrDefaultAsync(entry =>
+            entry.StorySessionId == start.StorySessionId &&
+            entry.ScopeKind == start.MemoryScopeKind &&
+            entry.ScopeId == start.MemoryScopeId &&
+            entry.StartTurnIndex == start.TurnIndex &&
+            entry.EndTurnIndex == end.TurnIndex,
+            ct);
+
+        var turnIds = turns.Select(turn => turn.Id).ToList();
+        var messages = await db.Messages.AsNoTracking()
+            .Where(message => message.DialogueTurnId.HasValue && turnIds.Contains(message.DialogueTurnId.Value) &&
+                              message.Author != MessageAuthor.System)
+            .OrderBy(message => message.Id)
+            .ToListAsync(ct);
+        var participantIds = await ResolveMemoryParticipantsAsync(db, conversation, turns, messages, ct);
+        var roleNames = await db.Roles.AsNoTracking()
+            .Where(role => participantIds.Contains(role.Id))
+            .ToDictionaryAsync(role => role.Id, role => role.Name, ct);
+        var snapshotNames = participantIds
+            .Select(roleId => roleNames.GetValueOrDefault(roleId) ?? messages
+                .Where(message => message.RoleId == roleId)
+                .Select(message => message.SpeakerNameSnapshot)
+                .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)) ?? $"角色 #{roleId}")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var transcript = FormatBatchForSummary(messages);
+        var fallback = BuildFallbackSummary(messages);
+        var eventSummary = await SummarizeThreeTurnEventAsync(
+            settings,
+            summaryChat,
+            summaryKernel,
+            transcript,
+            fallback,
+            ct);
+        var content = BuildStructuredThreeTurnMemory(turns, snapshotNames, eventSummary);
+        var sourceRoleId = await ResolveMemorySourceRoleIdAsync(db, conversation, participantIds, ct);
+        var externalId = $"mem:story:{start.StorySessionId}:{(int)start.MemoryScopeKind}:{start.MemoryScopeId}:{start.TurnIndex}:{end.TurnIndex}";
+
+        if (existing is null)
+        {
+            existing = new MemoryEntry
+            {
+                RoleId = sourceRoleId,
+                ConversationId = conversation.Id,
+                StorySessionId = start.StorySessionId,
+                ScopeKind = start.MemoryScopeKind,
+                ScopeId = start.MemoryScopeId,
+                StartTurnIndex = start.TurnIndex,
+                EndTurnIndex = end.TurnIndex,
+                NarrativeDayIndex = end.DayIndex,
+                NarrativePeriod = end.Period,
+                NarrativeMinuteOfDay = end.MinuteOfDay,
+                SceneNameSnapshot = CompactSceneNames(turns),
+                ParticipantNamesSnapshot = string.Join("、", snapshotNames),
+                Content = content,
+                ExternalId = externalId,
+                IndexStatus = MemoryIndexStatus.Pending
+            };
+            db.MemoryEntries.Add(existing);
+            await db.SaveChangesAsync(ct);
+            foreach (var roleId in participantIds)
+                db.MemoryEntryParticipants.Add(new MemoryEntryParticipant
+                {
+                    MemoryEntryId = existing.Id,
+                    RoleId = roleId
+                });
+        }
+        else
+        {
+            existing.Content = content;
+            existing.ParticipantNamesSnapshot = string.Join("、", snapshotNames);
+        }
+
+        var persistedCheckpoint = await db.MemoryCheckpoints.FirstAsync(item => item.Id == checkpoint.Id, ct);
+        persistedCheckpoint.LastSummarizedTurnIndex = end.TurnIndex;
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        await TryIndexPersistedMemoryAsync(existing.Id, ct);
+        return 1;
+    }
+
+    private async Task TryIndexPersistedMemoryAsync(int memoryId, CancellationToken ct)
+    {
+        await using var readDb = await _factory.CreateDbContextAsync(ct);
+        var entry = await readDb.MemoryEntries.AsNoTracking().FirstAsync(item => item.Id == memoryId, ct);
+        try
+        {
+            var vector = await _embedding.EmbedAsync(entry.Content, ct);
+            await _vectors.UpsertAsync(CreateMemoryRecord(entry.ExternalId, entry.RoleId, entry.Content, vector), ct);
+            await using var updateDb = await _factory.CreateDbContextAsync(ct);
+            var tracked = await updateDb.MemoryEntries.FirstAsync(item => item.Id == memoryId, ct);
+            tracked.IndexStatus = MemoryIndexStatus.Indexed;
+            await updateDb.SaveChangesAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Memory {MemoryId} was persisted but could not be indexed.", memoryId);
+            await using var updateDb = await _factory.CreateDbContextAsync(CancellationToken.None);
+            var tracked = await updateDb.MemoryEntries.FirstOrDefaultAsync(item => item.Id == memoryId);
+            if (tracked is not null)
+            {
+                tracked.IndexStatus = MemoryIndexStatus.Failed;
+                await updateDb.SaveChangesAsync();
+            }
+        }
+    }
+
+    private static async Task<List<int>> ResolveMemoryParticipantsAsync(
+        AppDbContext db,
+        Conversation conversation,
+        IReadOnlyList<DialogueTurn> turns,
+        IReadOnlyList<Message> messages,
+        CancellationToken ct)
+    {
+        var result = messages
+            .Where(message => message.Author == MessageAuthor.Assistant && message.RoleId > 0)
+            .Select(message => message.RoleId)
+            .Distinct()
+            .ToList();
+        if (turns[0].MemoryScopeKind == MemoryScopeKind.PrivateRole && turns[0].MemoryScopeId > 0)
+            result.Add(turns[0].MemoryScopeId);
+        else if (turns[0].MemoryScopeKind == MemoryScopeKind.Scene)
+            result.AddRange(await db.SceneSessionParticipants.AsNoTracking()
+                .Where(item => item.SceneSessionId == turns[0].MemoryScopeId)
+                .Select(item => item.RoleId)
+                .ToListAsync(ct));
+        else if (turns[0].MemoryScopeKind == MemoryScopeKind.GroupConversation)
+            result.AddRange(await db.ConversationMembers.AsNoTracking()
+                .Where(item => item.ConversationId == conversation.Id)
+                .Select(item => item.RoleId)
+                .ToListAsync(ct));
+        return result.Where(id => id > 0).Distinct().ToList();
+    }
+
+    private static async Task<int> ResolveMemorySourceRoleIdAsync(
+        AppDbContext db,
+        Conversation conversation,
+        IReadOnlyList<int> participantIds,
+        CancellationToken ct)
+    {
+        if (conversation.Type == ConversationType.Private && conversation.RoleId is int roleId) return roleId;
+        if (conversation.SceneSessionId is int sceneId)
+        {
+            var mainRoleId = await db.SceneSessions.AsNoTracking()
+                .Where(item => item.Id == sceneId)
+                .Select(item => item.MainRoleId)
+                .FirstOrDefaultAsync(ct);
+            if (mainRoleId > 0) return mainRoleId;
+        }
+        return participantIds.FirstOrDefault();
+    }
+
+    internal static string BuildStructuredThreeTurnMemory(
+        IReadOnlyList<DialogueTurn> turns,
+        IReadOnlyList<string> participantNames,
+        string eventSummary)
+    {
+        if (turns.Count == 0) return string.Empty;
+        var first = turns[0];
+        var last = turns[^1];
+        var firstTime = $"Day{first.DayIndex} {first.Period}";
+        var lastTime = $"Day{last.DayIndex} {last.Period}";
+        var time = firstTime == lastTime ? firstTime : $"{firstTime}→{lastTime}";
+        var scene = CompactSceneNames(turns);
+        if (scene.Length > 10) scene = scene[..9] + "…";
+        var names = participantNames.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct().ToList();
+        var roles = names.Count switch
+        {
+            0 => "未知角色",
+            1 => names[0],
+            2 when names.Sum(name => name.Length) <= 10 => string.Join("、", names),
+            _ => $"{names[0]}等{names.Count}人"
+        };
+        if (roles.Length > 12) roles = roles[..11] + "…";
+        var prefix = $"{time}｜{scene}｜{roles}";
+        var cleanEvent = CleanFallbackText(eventSummary);
+        if (cleanEvent.Length == 0) cleanEvent = "继续推进剧情";
+        var remaining = 50 - prefix.Length - 1;
+        if (remaining <= 0) return NormalizeAutomaticMemory(prefix);
+        if (cleanEvent.Length > remaining)
+            cleanEvent = remaining == 1 ? "…" : cleanEvent[..(remaining - 1)].TrimEnd('，', '、', '；', '：', ' ') + "…";
+        return NormalizeAutomaticMemory($"{prefix}：{cleanEvent}");
+    }
+
+    private static string CompactSceneNames(IReadOnlyList<DialogueTurn> turns)
+    {
+        var names = turns.Select(turn => string.IsNullOrWhiteSpace(turn.SceneNameSnapshot) ? "当前场景" : turn.SceneNameSnapshot.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        return string.Join("→", names);
+    }
+
+    private static (MemoryScopeKind Kind, int Id) ResolveMemoryScope(Conversation conversation) =>
+        conversation.Origin == ConversationOrigin.AutoScene && conversation.SceneSessionId is int sceneId
+            ? (MemoryScopeKind.Scene, sceneId)
+            : conversation.Type == ConversationType.Group
+                ? (MemoryScopeKind.GroupConversation, conversation.Id)
+                : (MemoryScopeKind.PrivateRole, conversation.RoleId ?? 0);
 
     private async Task<int> ProcessBatchAsync(
         Conversation conversation,
@@ -523,6 +1040,43 @@ public class MemoryService : IMemoryService
             _logger.LogWarning(ex, "Memory summary generation failed; using concise fallback.");
         }
         return [NormalizeAutomaticMemory(fallback)];
+    }
+
+    private async Task<string> SummarizeThreeTurnEventAsync(
+        AiSettings settings,
+        IChatCompletionService? summaryChat,
+        Kernel? summaryKernel,
+        string transcript,
+        string fallback,
+        CancellationToken ct)
+    {
+        if (summaryChat is null || summaryKernel is null)
+            return NormalizeAutomaticMemory(fallback);
+
+        try
+        {
+            var history = new ChatHistory(
+                "你是角色扮演三轮记忆整理器。必须综合全部三轮，只保留会影响后续的角色、专名、地点、结果、承诺和待办。" +
+                "不要只概括第一轮；用尽量短的并列短语覆盖不同关键事件。事件摘要不超过28个中文字符。" +
+                "只输出仅含一个字符串的JSON数组，不写Markdown或解释。不要补充原文没有的信息。");
+            history.AddUserMessage($"请把以下完整三轮合并为一条事件摘要：\n{transcript}");
+            var result = await summaryChat.GetChatMessageContentAsync(
+                history,
+                KernelFactory.CreateChatExecutionSettings(settings, 0.1, maxTokens: 160),
+                summaryKernel,
+                ct);
+            var parsed = ParseMemorySummaries(result.Content);
+            if (parsed.Count > 0) return parsed[0];
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Three-turn memory summarization failed; using concise fallback.");
+        }
+        return NormalizeAutomaticMemory(fallback);
     }
 
     internal static IReadOnlyList<string> ParseMemorySummaries(string? raw)

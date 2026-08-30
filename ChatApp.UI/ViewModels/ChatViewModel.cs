@@ -21,6 +21,7 @@ public partial class ChatViewModel : ViewModelBase
     private readonly ILogger<ChatViewModel> _logger;
     private readonly INavigation _navigation;
     private CancellationTokenSource? _cts;
+    private readonly IStoryRuntimeService? _storyRuntime;
 
     /// <summary>Member roles keyed by RoleId (group mode only).</summary>
     private readonly Dictionary<int, Role> _groupMembers = new();
@@ -37,6 +38,11 @@ public partial class ChatViewModel : ViewModelBase
     [ObservableProperty] private bool _isGroupMode;
     [ObservableProperty] private string _conversationSubtitle = string.Empty;
     [ObservableProperty] private string _conversationAvatar = "🤖";
+    [ObservableProperty] private string _narrativeTimeText = string.Empty;
+    [ObservableProperty] private string _sceneContextText = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSceneNotice))]
+    private string _sceneNotice = string.Empty;
     [ObservableProperty] private double _chatFontSize = 14;
     [ObservableProperty] private bool _isEditingMessage;
     [ObservableProperty] private bool _isLoadingEarlier;
@@ -63,6 +69,7 @@ public partial class ChatViewModel : ViewModelBase
     public string PinText => Conversation is { IsPinned: true } ? "📌 已置顶" : "📌 置顶";
 
     public bool CanSend => !IsSending && !string.IsNullOrWhiteSpace(InputText) && Conversation is not null;
+    public bool HasSceneNotice => !string.IsNullOrWhiteSpace(SceneNotice);
 
     public ChatViewModel(
         IChatService chat,
@@ -72,7 +79,8 @@ public partial class ChatViewModel : ViewModelBase
         IKnowledgeService knowledge,
         IDialogService dialogs,
         INavigation navigation,
-        ILogger<ChatViewModel> logger)
+        ILogger<ChatViewModel> logger,
+        IStoryRuntimeService? storyRuntime = null)
     {
         _chat = chat;
         _groupChat = groupChat;
@@ -82,6 +90,7 @@ public partial class ChatViewModel : ViewModelBase
         _dialogs = dialogs;
         _navigation = navigation;
         _logger = logger;
+        _storyRuntime = storyRuntime;
     }
 
     partial void OnInputTextChanged(string value) => SendCommand.NotifyCanExecuteChanged();
@@ -109,6 +118,7 @@ public partial class ChatViewModel : ViewModelBase
         Title = Role is null ? conv.Title : Role.Name;
         ConversationAvatar = Role?.Avatar ?? "🤖";
         ConversationSubtitle = Role?.Description ?? string.Empty;
+        await RefreshNarrativeHeaderAsync(conv);
         IsEditingMessage = false;
         Messages.Clear();
         await LoadLatestMessagesAsync(conversationId);
@@ -173,6 +183,9 @@ public partial class ChatViewModel : ViewModelBase
             ? string.Join("、", _groupMembers.Values.Select(r => r.Name))
             : conv.Title;
         ConversationSubtitle = $"{_groupMembers.Count} 位成员 · {string.Join("、", _groupMembers.Values.Select(r => r.Name))}";
+        if (!string.IsNullOrWhiteSpace(conv.SceneLocation))
+            ConversationSubtitle = $"{conv.SceneLocation} · {ConversationSubtitle}";
+        await RefreshNarrativeHeaderAsync(conv);
 
         Messages.Clear();
         await LoadLatestMessagesAsync(conversationId);
@@ -194,9 +207,42 @@ public partial class ChatViewModel : ViewModelBase
         Title = "对话";
         ConversationAvatar = "🤖";
         ConversationSubtitle = string.Empty;
+        NarrativeTimeText = string.Empty;
+        SceneContextText = string.Empty;
+        SceneNotice = string.Empty;
         StatusText = string.Empty;
         InputText = string.Empty;
         IsEditingMessage = false;
+    }
+
+    public void SetSceneLockNotice(string roleName)
+    {
+        SceneNotice = $"{roleName}不在当前场景，已返回正在进行的场景。";
+    }
+
+    private async Task RefreshNarrativeHeaderAsync(Conversation conversation)
+    {
+        SceneNotice = string.Empty;
+        if (_storyRuntime is null)
+        {
+            NarrativeTimeText = string.Empty;
+            SceneContextText = conversation.SceneName;
+            return;
+        }
+        try
+        {
+            var story = await _storyRuntime.GetForConversationAsync(conversation.Id);
+            NarrativeTimeText = story.DisplayTime;
+            SceneContextText = string.IsNullOrWhiteSpace(conversation.SceneName)
+                ? conversation.Type == ConversationType.Private ? "私聊" : "当前场景"
+                : conversation.SceneName;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Narrative header is temporarily unavailable.");
+            NarrativeTimeText = string.Empty;
+            SceneContextText = conversation.SceneName;
+        }
     }
 
     /// <summary>
@@ -769,6 +815,8 @@ public partial class ChatViewModel : ViewModelBase
                 RoleName = m.Author == MessageAuthor.User ? "我" : (gRole?.Name ?? "AI"),
                 IsGroupBubble = true,
                 CreatedAt = m.CreatedAt,
+                NarrativeTimeText = FormatNarrativeTime(m),
+                SceneName = m.SceneNameSnapshot,
                 IsStreaming = false
             };
         }
@@ -786,6 +834,8 @@ public partial class ChatViewModel : ViewModelBase
                 RoleName = m.Author == MessageAuthor.User ? "我" : speakerName,
                 IsGroupBubble = m.Author == MessageAuthor.Assistant && m.SceneSessionId.HasValue,
                 CreatedAt = m.CreatedAt,
+                NarrativeTimeText = FormatNarrativeTime(m),
+                SceneName = m.SceneNameSnapshot,
                 IsStreaming = false
             };
         }
@@ -793,4 +843,9 @@ public partial class ChatViewModel : ViewModelBase
         await SetCitationsAsync(bubble, m);
         return bubble;
     }
+
+    private static string FormatNarrativeTime(Message message) =>
+        message.NarrativeDayIndex is int day && message.NarrativePeriod is NarrativePeriod period
+            ? NarrativeDisplay.FormatTime(day, period, message.NarrativeMinuteOfDay)
+            : string.Empty;
 }

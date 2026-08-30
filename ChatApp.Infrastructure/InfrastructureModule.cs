@@ -16,6 +16,7 @@ public static class InfrastructureModule
         services.AddDbContextFactory<AppDbContext>(opts => opts.UseSqlite(connectionString), ServiceLifetime.Singleton);
 
         services.AddSingleton<IVectorStore, SqliteVectorStore>();
+        services.AddSingleton<IStoryRuntimeService, StoryRuntimeService>();
         services.AddSingleton<IRoleService, RoleService>();
         services.AddSingleton<IChatHistoryService, ChatHistoryService>();
         services.AddSingleton<ISceneLifecycleService, SceneLifecycleService>();
@@ -48,6 +49,8 @@ public static class InfrastructureModule
         await MigrateConversationExtrasAsync(db, ct);
         // 自动多角色场景：可恢复的临时群聊、参与者状态与合并后的说话者快照。
         await MigrateSceneSessionsAsync(db, ct);
+        // 共享剧情时间、完整对话轮次、场景锁和三轮记忆元数据。
+        await MigrateStoryRuntimeAsync(db, ct);
         // 计划 3：消息/会话查询索引（幂等）。
         await MigratePlan3IndexesAsync(db, ct);
 
@@ -519,6 +522,156 @@ public static class InfrastructureModule
                 using var index = new SqliteCommand(sql, conn);
                 await index.ExecuteNonQueryAsync(ct);
             }
+        }
+        finally
+        {
+            await conn.CloseAsync();
+        }
+    }
+
+    /// <summary>Adds the shared story clock, complete dialogue turns and structured memory metadata. Idempotent.</summary>
+    internal static async Task MigrateStoryRuntimeAsync(AppDbContext db, CancellationToken ct)
+    {
+        var conn = db.Database.GetDbConnection() as SqliteConnection;
+        if (conn is null) return;
+
+        await conn.OpenAsync(ct);
+        try
+        {
+            static async Task AddColumnAsync(SqliteConnection connection, string table, string column,
+                string declaration, CancellationToken token)
+            {
+                var columns = await ReadColumnsAsync(connection, table, token);
+                if (columns.Count == 0 || columns.ContainsKey(column)) return;
+                using var command = new SqliteCommand(
+                    $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {declaration};", connection);
+                await command.ExecuteNonQueryAsync(token);
+            }
+
+            var createTables = new[]
+            {
+                "CREATE TABLE IF NOT EXISTS \"StorySessions\" (" +
+                "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_StorySessions\" PRIMARY KEY AUTOINCREMENT," +
+                "\"DayIndex\" INTEGER NOT NULL DEFAULT 0,\"Period\" INTEGER NOT NULL DEFAULT 0," +
+                "\"MinuteOfDay\" INTEGER NULL,\"ActiveSceneConversationId\" INTEGER NULL," +
+                "\"ActiveSceneSessionId\" INTEGER NULL,\"NextTurnIndex\" INTEGER NOT NULL DEFAULT 0," +
+                "\"Revision\" INTEGER NOT NULL DEFAULT 0,\"CreatedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+                "\"UpdatedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+                "CREATE TABLE IF NOT EXISTS \"DialogueTurns\" (" +
+                "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_DialogueTurns\" PRIMARY KEY AUTOINCREMENT," +
+                "\"StorySessionId\" INTEGER NOT NULL,\"TurnIndex\" INTEGER NOT NULL," +
+                "\"ConversationId\" INTEGER NOT NULL,\"SceneSessionId\" INTEGER NULL,\"UserMessageId\" INTEGER NULL," +
+                "\"Status\" INTEGER NOT NULL DEFAULT 0,\"MemoryScopeKind\" INTEGER NOT NULL DEFAULT 0," +
+                "\"MemoryScopeId\" INTEGER NOT NULL DEFAULT 0,\"DayIndex\" INTEGER NOT NULL DEFAULT 0," +
+                "\"Period\" INTEGER NOT NULL DEFAULT 0,\"MinuteOfDay\" INTEGER NULL," +
+                "\"SceneNameSnapshot\" TEXT NOT NULL DEFAULT '',\"LocationSnapshot\" TEXT NOT NULL DEFAULT ''," +
+                "\"StartedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\"CompletedAt\" TEXT NULL);",
+                "CREATE TABLE IF NOT EXISTS \"NarrativeTimelineEvents\" (" +
+                "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_NarrativeTimelineEvents\" PRIMARY KEY AUTOINCREMENT," +
+                "\"StorySessionId\" INTEGER NOT NULL,\"DialogueTurnId\" INTEGER NULL,\"SourceMessageId\" INTEGER NULL," +
+                "\"FromDayIndex\" INTEGER NOT NULL,\"FromPeriod\" INTEGER NOT NULL,\"FromMinuteOfDay\" INTEGER NULL," +
+                "\"ToDayIndex\" INTEGER NOT NULL,\"ToPeriod\" INTEGER NOT NULL,\"ToMinuteOfDay\" INTEGER NULL," +
+                "\"Reason\" TEXT NOT NULL DEFAULT '',\"IdempotencyKey\" TEXT NOT NULL DEFAULT ''," +
+                "\"CreatedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+                "CREATE TABLE IF NOT EXISTS \"MemoryCheckpoints\" (" +
+                "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_MemoryCheckpoints\" PRIMARY KEY AUTOINCREMENT," +
+                "\"StorySessionId\" INTEGER NOT NULL,\"ScopeKind\" INTEGER NOT NULL," +
+                "\"ScopeId\" INTEGER NOT NULL,\"LastSummarizedTurnIndex\" INTEGER NOT NULL DEFAULT -1);",
+                "CREATE TABLE IF NOT EXISTS \"MemoryEntryParticipants\" (" +
+                "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_MemoryEntryParticipants\" PRIMARY KEY AUTOINCREMENT," +
+                "\"MemoryEntryId\" INTEGER NOT NULL,\"RoleId\" INTEGER NOT NULL);"
+            };
+            foreach (var sql in createTables)
+            {
+                using var command = new SqliteCommand(sql, conn);
+                await command.ExecuteNonQueryAsync(ct);
+            }
+
+            await AddColumnAsync(conn, "Roles", "CreatedForSceneSessionId", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "Conversations", "StorySessionId", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "Conversations", "SceneName", "TEXT NOT NULL DEFAULT ''", ct);
+            await AddColumnAsync(conn, "Messages", "DialogueTurnId", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "Messages", "NarrativeDayIndex", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "Messages", "NarrativePeriod", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "Messages", "NarrativeMinuteOfDay", "INTEGER NULL", ct);
+            await AddColumnAsync(conn, "Messages", "SceneNameSnapshot", "TEXT NOT NULL DEFAULT ''", ct);
+
+            var sceneAdditions = new (string Name, string Sql)[]
+            {
+                ("SceneName", "TEXT NOT NULL DEFAULT ''"),
+                ("StartDayIndex", "INTEGER NULL"), ("StartPeriod", "INTEGER NULL"),
+                ("StartMinuteOfDay", "INTEGER NULL"), ("CurrentDayIndex", "INTEGER NULL"),
+                ("CurrentPeriod", "INTEGER NULL"), ("CurrentMinuteOfDay", "INTEGER NULL"),
+                ("EndDayIndex", "INTEGER NULL"), ("EndPeriod", "INTEGER NULL"),
+                ("EndMinuteOfDay", "INTEGER NULL"), ("CurrentTitle", "TEXT NOT NULL DEFAULT ''"),
+                ("FinalTitleSnapshot", "TEXT NOT NULL DEFAULT ''")
+            };
+            foreach (var (name, sql) in sceneAdditions)
+                await AddColumnAsync(conn, "SceneSessions", name, sql, ct);
+
+            var participantAdditions = new (string Name, string Sql)[]
+            {
+                ("RoleNameSnapshot", "TEXT NOT NULL DEFAULT ''"),
+                ("RoleAvatarSnapshot", "TEXT NOT NULL DEFAULT ''"),
+                ("JoinedDayIndex", "INTEGER NULL"), ("JoinedPeriod", "INTEGER NULL"),
+                ("JoinedMinuteOfDay", "INTEGER NULL"), ("LeftDayIndex", "INTEGER NULL"),
+                ("LeftPeriod", "INTEGER NULL"), ("LeftMinuteOfDay", "INTEGER NULL")
+            };
+            foreach (var (name, sql) in participantAdditions)
+                await AddColumnAsync(conn, "SceneSessionParticipants", name, sql, ct);
+
+            var memoryAdditions = new (string Name, string Sql)[]
+            {
+                ("StorySessionId", "INTEGER NULL"), ("ScopeKind", "INTEGER NOT NULL DEFAULT 0"),
+                ("ScopeId", "INTEGER NOT NULL DEFAULT 0"), ("StartTurnIndex", "INTEGER NULL"),
+                ("EndTurnIndex", "INTEGER NULL"), ("NarrativeDayIndex", "INTEGER NULL"),
+                ("NarrativePeriod", "INTEGER NULL"), ("NarrativeMinuteOfDay", "INTEGER NULL"),
+                ("SceneNameSnapshot", "TEXT NOT NULL DEFAULT ''"),
+                ("ParticipantNamesSnapshot", "TEXT NOT NULL DEFAULT ''"),
+                ("IndexStatus", "INTEGER NOT NULL DEFAULT 0")
+            };
+            foreach (var (name, sql) in memoryAdditions)
+                await AddColumnAsync(conn, "MemoryEntries", name, sql, ct);
+
+            using (var seedStory = new SqliteCommand(
+                "INSERT INTO \"StorySessions\" (\"DayIndex\",\"Period\",\"NextTurnIndex\",\"Revision\",\"CreatedAt\",\"UpdatedAt\") " +
+                "SELECT 0,0,0,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP WHERE NOT EXISTS (SELECT 1 FROM \"StorySessions\");", conn))
+                await seedStory.ExecuteNonQueryAsync(ct);
+            using (var linkConversations = new SqliteCommand(
+                "UPDATE \"Conversations\" SET \"StorySessionId\"=(SELECT \"Id\" FROM \"StorySessions\" ORDER BY \"Id\" LIMIT 1) " +
+                "WHERE \"StorySessionId\" IS NULL;", conn))
+                await linkConversations.ExecuteNonQueryAsync(ct);
+            using (var normalizeLegacyMemory = new SqliteCommand(
+                "UPDATE \"MemoryEntries\" SET \"ScopeKind\"=0,\"ScopeId\"=\"RoleId\" WHERE \"ScopeId\"=0;", conn))
+                await normalizeLegacyMemory.ExecuteNonQueryAsync(ct);
+
+            var indexes = new[]
+            {
+                "CREATE INDEX IF NOT EXISTS \"IX_Roles_CreatedForSceneSessionId\" ON \"Roles\" (\"CreatedForSceneSessionId\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_Conversations_StorySessionId\" ON \"Conversations\" (\"StorySessionId\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_Messages_DialogueTurnId\" ON \"Messages\" (\"DialogueTurnId\");",
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_DialogueTurns_StorySessionId_TurnIndex\" ON \"DialogueTurns\" (\"StorySessionId\",\"TurnIndex\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_DialogueTurns_ConversationId\" ON \"DialogueTurns\" (\"ConversationId\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_DialogueTurns_SceneSessionId\" ON \"DialogueTurns\" (\"SceneSessionId\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_DialogueTurns_MemoryScope\" ON \"DialogueTurns\" (\"StorySessionId\",\"MemoryScopeKind\",\"MemoryScopeId\",\"Status\",\"TurnIndex\");",
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_NarrativeTimelineEvents_IdempotencyKey\" ON \"NarrativeTimelineEvents\" (\"IdempotencyKey\");",
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_MemoryCheckpoints_Scope\" ON \"MemoryCheckpoints\" (\"StorySessionId\",\"ScopeKind\",\"ScopeId\");",
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_MemoryEntryParticipants_MemoryEntryId_RoleId\" ON \"MemoryEntryParticipants\" (\"MemoryEntryId\",\"RoleId\");",
+                "CREATE INDEX IF NOT EXISTS \"IX_MemoryEntryParticipants_RoleId\" ON \"MemoryEntryParticipants\" (\"RoleId\");",
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_MemoryEntries_StoryScopeTurns\" ON \"MemoryEntries\" (\"StorySessionId\",\"ScopeKind\",\"ScopeId\",\"StartTurnIndex\",\"EndTurnIndex\");"
+            };
+            foreach (var sql in indexes)
+            {
+                using var index = new SqliteCommand(sql, conn);
+                await index.ExecuteNonQueryAsync(ct);
+            }
+
+            // A Started turn can only survive process startup when generation was
+            // interrupted. Mark it abandoned so the restored story can continue;
+            // completed-turn memory accounting will ignore it.
+            using (var recoverInterruptedTurns = new SqliteCommand(
+                "UPDATE \"DialogueTurns\" SET \"Status\"=2,\"CompletedAt\"=CURRENT_TIMESTAMP WHERE \"Status\"=0;", conn))
+                await recoverInterruptedTurns.ExecuteNonQueryAsync(ct);
         }
         finally
         {

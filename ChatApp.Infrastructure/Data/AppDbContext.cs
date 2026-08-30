@@ -18,9 +18,14 @@ public class AppDbContext : DbContext
     public DbSet<ConversationMember> ConversationMembers => Set<ConversationMember>();
     public DbSet<SceneSession> SceneSessions => Set<SceneSession>();
     public DbSet<SceneSessionParticipant> SceneSessionParticipants => Set<SceneSessionParticipant>();
+    public DbSet<StorySession> StorySessions => Set<StorySession>();
+    public DbSet<DialogueTurn> DialogueTurns => Set<DialogueTurn>();
+    public DbSet<NarrativeTimelineEvent> NarrativeTimelineEvents => Set<NarrativeTimelineEvent>();
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<MessageAttachment> MessageAttachments => Set<MessageAttachment>();
     public DbSet<MemoryEntry> MemoryEntries => Set<MemoryEntry>();
+    public DbSet<MemoryCheckpoint> MemoryCheckpoints => Set<MemoryCheckpoint>();
+    public DbSet<MemoryEntryParticipant> MemoryEntryParticipants => Set<MemoryEntryParticipant>();
     public DbSet<KnowledgeDocument> KnowledgeDocuments => Set<KnowledgeDocument>();
     public DbSet<KnowledgeChunk> KnowledgeChunks => Set<KnowledgeChunk>();
     public DbSet<KnowledgeGroup> KnowledgeGroups => Set<KnowledgeGroup>();
@@ -47,6 +52,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.PromptTemplateVersion).HasDefaultValue(0);
             e.Property(x => x.IsHiddenSceneRole).HasDefaultValue(false);
             e.Property(x => x.SceneSourceDocumentIds).HasDefaultValue("");
+            e.HasIndex(x => x.CreatedForSceneSessionId);
         });
 
         b.Entity<RoleKnowledgeGroup>(e =>
@@ -65,7 +71,9 @@ public class AppDbContext : DbContext
             e.Property(x => x.SuggestedReplies).HasDefaultValue("");
             e.Property(x => x.SpeakerNameSnapshot).HasDefaultValue("");
             e.Property(x => x.SpeakerAvatarSnapshot).HasDefaultValue("");
+            e.Property(x => x.SceneNameSnapshot).HasDefaultValue("");
             e.HasIndex(x => x.SceneSessionId);
+            e.HasIndex(x => x.DialogueTurnId);
             e.HasMany(x => x.Attachments)
                 .WithOne(x => x.Message)
                 .HasForeignKey(x => x.MessageId)
@@ -91,8 +99,10 @@ public class AppDbContext : DbContext
             e.Property(x => x.IsPinned).HasDefaultValue(false);
             e.Property(x => x.Origin).HasDefaultValue(ConversationOrigin.Manual);
             e.Property(x => x.SceneLocation).HasDefaultValue("");
+            e.Property(x => x.SceneName).HasDefaultValue("");
             e.HasIndex(x => x.ParentConversationId);
             e.HasIndex(x => x.SceneSessionId);
+            e.HasIndex(x => x.StorySessionId);
         });
 
         b.Entity<ConversationMember>(e =>
@@ -109,7 +119,10 @@ public class AppDbContext : DbContext
             e.HasIndex(x => x.ParentConversationId);
             e.HasIndex(x => x.TransientConversationId);
             e.Property(x => x.Location).HasDefaultValue("");
+            e.Property(x => x.SceneName).HasDefaultValue("");
             e.Property(x => x.DisplayTime).HasDefaultValue("");
+            e.Property(x => x.CurrentTitle).HasDefaultValue("");
+            e.Property(x => x.FinalTitleSnapshot).HasDefaultValue("");
             e.Property(x => x.Summary).HasDefaultValue("");
             e.Property(x => x.ClosureReason).HasDefaultValue("");
         });
@@ -118,12 +131,54 @@ public class AppDbContext : DbContext
         {
             e.HasIndex(x => x.SceneSessionId);
             e.HasIndex(x => new { x.SceneSessionId, x.RoleId }).IsUnique();
+            e.Property(x => x.RoleNameSnapshot).HasDefaultValue("");
+            e.Property(x => x.RoleAvatarSnapshot).HasDefaultValue("");
+        });
+
+        b.Entity<StorySession>(e =>
+        {
+            e.HasIndex(x => x.ActiveSceneConversationId);
+            e.HasIndex(x => x.ActiveSceneSessionId);
+        });
+
+        b.Entity<DialogueTurn>(e =>
+        {
+            e.HasIndex(x => new { x.StorySessionId, x.TurnIndex }).IsUnique();
+            e.HasIndex(x => x.ConversationId);
+            e.HasIndex(x => x.SceneSessionId);
+            e.HasIndex(x => new { x.StorySessionId, x.MemoryScopeKind, x.MemoryScopeId, x.Status, x.TurnIndex });
+            e.Property(x => x.SceneNameSnapshot).HasDefaultValue("");
+            e.Property(x => x.LocationSnapshot).HasDefaultValue("");
+        });
+
+        b.Entity<NarrativeTimelineEvent>(e =>
+        {
+            e.HasIndex(x => x.StorySessionId);
+            e.HasIndex(x => x.IdempotencyKey).IsUnique();
+            e.Property(x => x.Reason).HasDefaultValue("");
+            e.Property(x => x.IdempotencyKey).HasDefaultValue("");
         });
 
         b.Entity<MemoryEntry>(e =>
         {
             e.HasIndex(x => x.RoleId);
+            e.HasIndex(x => x.StorySessionId);
+            e.HasIndex(x => new { x.StorySessionId, x.ScopeKind, x.ScopeId, x.StartTurnIndex, x.EndTurnIndex }).IsUnique();
             e.Property(x => x.ExternalId).HasDefaultValue("");
+            e.Property(x => x.SceneNameSnapshot).HasDefaultValue("");
+            e.Property(x => x.ParticipantNamesSnapshot).HasDefaultValue("");
+        });
+
+        b.Entity<MemoryCheckpoint>(e =>
+        {
+            e.HasIndex(x => new { x.StorySessionId, x.ScopeKind, x.ScopeId }).IsUnique();
+        });
+
+        b.Entity<MemoryEntryParticipant>(e =>
+        {
+            e.HasIndex(x => x.MemoryEntryId);
+            e.HasIndex(x => x.RoleId);
+            e.HasIndex(x => new { x.MemoryEntryId, x.RoleId }).IsUnique();
         });
 
         b.Entity<KnowledgeDocument>(e =>

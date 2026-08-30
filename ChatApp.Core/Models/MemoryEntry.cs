@@ -13,6 +13,28 @@ public class MemoryEntry
 
     public int? ConversationId { get; set; }
 
+    public int? StorySessionId { get; set; }
+
+    public MemoryScopeKind ScopeKind { get; set; } = MemoryScopeKind.PrivateRole;
+
+    public int ScopeId { get; set; }
+
+    public int? StartTurnIndex { get; set; }
+
+    public int? EndTurnIndex { get; set; }
+
+    public int? NarrativeDayIndex { get; set; }
+
+    public NarrativePeriod? NarrativePeriod { get; set; }
+
+    public int? NarrativeMinuteOfDay { get; set; }
+
+    public string SceneNameSnapshot { get; set; } = string.Empty;
+
+    public string ParticipantNamesSnapshot { get; set; } = string.Empty;
+
+    public MemoryIndexStatus IndexStatus { get; set; } = MemoryIndexStatus.Pending;
+
     public string Content { get; set; } = string.Empty;
 
     /// <summary>Identifier used as the vector-store key.</summary>

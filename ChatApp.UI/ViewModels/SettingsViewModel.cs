@@ -71,7 +71,7 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private int _knowledgeContextCharBudget = 6000;
     [ObservableProperty] private int _knowledgeNeighborRadius = 1;
     [ObservableProperty] private double _chatTemperature = 0.65;
-    [ObservableProperty] private int _memoryBatchSize = 50;
+    [ObservableProperty] private int _memoryBatchSize = 3;
     [ObservableProperty] private bool _enableLongTermMemory;
     [ObservableProperty] private bool _enableKnowledgeBase;
     [ObservableProperty] private bool _enableVoice;
@@ -524,7 +524,7 @@ public partial class SettingsViewModel : ViewModelBase
             KnowledgeContextCharBudget = _settings.KnowledgeContextCharBudget;
             KnowledgeNeighborRadius = _settings.KnowledgeNeighborRadius;
             ChatTemperature = _settings.ChatTemperature;
-            MemoryBatchSize = _settings.MemoryBatchSize;
+            MemoryBatchSize = 3;
             EnableLongTermMemory = _settings.EnableLongTermMemory;
             EnableKnowledgeBase = _settings.EnableKnowledgeBase;
             EnableVoice = _settings.EnableVoice;
@@ -622,7 +622,7 @@ public partial class SettingsViewModel : ViewModelBase
         _settings.KnowledgeContextCharBudget = Math.Clamp(KnowledgeContextCharBudget, 200, 50_000);
         _settings.KnowledgeNeighborRadius = Math.Clamp(KnowledgeNeighborRadius, 0, 3);
         _settings.ChatTemperature = Math.Clamp(ChatTemperature, 0, 2);
-        _settings.MemoryBatchSize = Math.Clamp(MemoryBatchSize, 2, 1000);
+        _settings.MemoryBatchSize = 3;
         _settings.EnableLongTermMemory = EnableLongTermMemory;
         _settings.EnableKnowledgeBase = EnableKnowledgeBase;
         _settings.EnableVoice = EnableVoice;
