@@ -8,7 +8,7 @@ namespace ChatApp.Tests;
 
 public class ReleaseBaselineTests
 {
-    private const string ExpectedVersion = "1.5.0";
+    private const string ExpectedVersion = "1.4.3";
 
     [Fact]
     public void ProductVersionIsConsistentAcrossReleaseFiles()

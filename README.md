@@ -2,7 +2,7 @@
 
 > .NET 8 + Avalonia 跨平台桌面应用 | Semantic Kernel AI 引擎 | EF Core + SQLite 持久化
 
-当前版本：**v1.5.0** · [更新日志](CHANGELOG.md)
+当前版本：**v1.4.3** · [更新日志](CHANGELOG.md)
 
 ## 项目概述
 
@@ -29,11 +29,11 @@ Responses 兼容服务。多模态 API 只在导入图片和“重新识图”�
 
 ## macOS Release 使用说明
 
-当前正式版为 [v1.5.0](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/tag/v1.5.0)，适用于 Apple Silicon（M1/M2/M3/M4 等 arm64）Mac，要求 macOS 12 或更高版本。安装包已包含 .NET 运行时，普通用户不需要另外安装 .NET SDK。
+当前正式版为 [v1.4.3](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/tag/v1.4.3)，适用于 Apple Silicon（M1/M2/M3/M4 等 arm64）Mac，要求 macOS 12 或更高版本。安装包已包含 .NET 运行时，普通用户不需要另外安装 .NET SDK。
 
 ### 下载与安装
 
-1. 下载 [ChatApp-macOS-arm64.zip](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/download/v1.5.0/ChatApp-macOS-arm64.zip)。
+1. 下载 [ChatApp-macOS-arm64.zip](https://github.com/wangzhuoyuan229-source/aivchatdemo/releases/download/v1.4.3/ChatApp-macOS-arm64.zip)。
 2. 双击 ZIP 文件解压，得到 `ChatApp.app`。
 3. 将 `ChatApp.app` 拖入“应用程序（Applications）”文件夹。
 4. 首次启动时，在 Finder 中右键 `ChatApp.app`，选择“打开”，然后在系统提示中再次选择“打开”。后续可正常双击启动。
@@ -54,10 +54,10 @@ open /Applications/ChatApp.app
 shasum -a 256 ~/Downloads/ChatApp-macOS-arm64.zip
 ```
 
-v1.5.0 的 SHA-256：
+v1.4.3 的 SHA-256：
 
 ```text
-59cf3855f5ebcdcc506ba26fb146db983ebb4ce4018c726c85c4e636e0b69f84
+ae8dadb04d407ecd60b14a9f8ca1e400b39b07bf8e6da4e3ae667c22fccef2e1
 ```
 
 ### 首次配置
@@ -617,4 +617,4 @@ dotnet run --project ChatApp.UI
 
 ---
 
-> 文档更新日期：2026-08-30 | 项目版本：v1.5.0
+> 文档更新日期：2026-08-30 | 项目版本：v1.4.3
