@@ -92,7 +92,7 @@ shasum -a 256 ~/Downloads/ChatApp-macOS-arm64.zip
 v1.4.6 的 SHA-256：
 
 ```text
-ad5c6915a422790e3e872fca05b795d6e893b46a2a790ba8780174e438ba71ae
+e1e957836771e3b9d152488e9f718596a46c92dfa83af32890b29f613e5b0c59
 ```
 
 ### 首次配置
