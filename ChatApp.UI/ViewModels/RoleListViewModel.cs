@@ -181,12 +181,17 @@ public partial class RoleListViewModel : ViewModelBase
 
         if (!confirm) return;
 
+        var privateConversationIds = (await _history.GetConversationsAsync(role.Id))
+            .Select(conversation => conversation.Id)
+            .ToList();
         try
         {
             await _roleService.DeleteAsync(role.Id);
             Roles.Remove(role);
             // 如果删除的是当前选中的角色，清除选中状态
             if (ReferenceEquals(SelectedRole, role)) SelectedRole = null;
+            foreach (var conversationId in privateConversationIds)
+                _navigation.CloseConversationIfOpen(conversationId);
         }
         catch (Exception ex)
         {

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using ChatApp.Core.Models;
 using ChatApp.Core.Services;
+using ChatApp.Core.Settings;
 using ChatApp.UI.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -15,6 +16,7 @@ public partial class KnowledgeViewModel : ViewModelBase
     private readonly BundledKnowledgeService _bundledKnowledge;
     private readonly ILogger<KnowledgeViewModel> _logger;
     private readonly IDialogService _dialogs;
+    private readonly IEmbeddingIndexMaintenanceService? _maintenance;
     private CancellationTokenSource? _importCts;
     private bool _suppressGroupRefresh;
 
@@ -25,6 +27,8 @@ public partial class KnowledgeViewModel : ViewModelBase
     [ObservableProperty] private GroupNode? _selectedGroup;
     [ObservableProperty] private string _progressText = string.Empty;
     [ObservableProperty] private bool _isImporting;
+    [ObservableProperty] private string _indexProgressText = string.Empty;
+    [ObservableProperty] private bool _isIndexing;
 
     /// <summary>当前选中的文档数量（用于显示和按钮可用性）。</summary>
     [ObservableProperty] private int _selectedCount;
@@ -48,12 +52,25 @@ public partial class KnowledgeViewModel : ViewModelBase
         IKnowledgeService knowledge,
         ILogger<KnowledgeViewModel> logger,
         IDialogService dialogs,
-        BundledKnowledgeService bundledKnowledge)
+        BundledKnowledgeService bundledKnowledge,
+        IEmbeddingIndexMaintenanceService? maintenance = null)
     {
         _knowledge = knowledge;
         _logger = logger;
         _dialogs = dialogs;
         _bundledKnowledge = bundledKnowledge;
+        _maintenance = maintenance;
+        if (_maintenance is not null)
+            _maintenance.ProgressChanged += OnEmbeddingIndexProgressChanged;
+    }
+
+    private void OnEmbeddingIndexProgressChanged(object? sender, EmbeddingIndexProgress snapshot)
+    {
+        IsIndexing = !snapshot.Completed;
+        IndexProgressText = snapshot.Completed
+            ? "向量索引重建完成"
+            : $"向量索引重建中：知识 {snapshot.KnowledgeDone}/{snapshot.KnowledgeTotal}，" +
+              $"记忆 {snapshot.MemoryDone}/{snapshot.MemoryTotal}";
     }
 
     public async Task LoadAsync()

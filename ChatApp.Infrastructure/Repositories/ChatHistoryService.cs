@@ -11,15 +11,21 @@ public class ChatHistoryService : IChatHistoryService
     private readonly IDbContextFactory<AppDbContext> _factory;
     private readonly ILogger<ChatHistoryService> _logger;
     private readonly IVectorStore? _vectors;
+    private readonly ISceneLifecycleService? _sceneLifecycle;
+    private readonly IStoryRuntimeService? _storyRuntime;
 
     public ChatHistoryService(
         IDbContextFactory<AppDbContext> factory,
         ILogger<ChatHistoryService> logger,
-        IVectorStore? vectors = null)
+        IVectorStore? vectors = null,
+        ISceneLifecycleService? sceneLifecycle = null,
+        IStoryRuntimeService? storyRuntime = null)
     {
         _factory = factory;
         _logger = logger;
         _vectors = vectors;
+        _sceneLifecycle = sceneLifecycle;
+        _storyRuntime = storyRuntime;
     }
 
     public async Task<IReadOnlyList<Conversation>> GetConversationsAsync(int? roleId = null, CancellationToken ct = default)
@@ -273,25 +279,77 @@ public class ChatHistoryService : IChatHistoryService
 
     public async Task DeleteConversationAsync(int conversationId, CancellationToken ct = default)
     {
+        // Close live auto-scene state before deleting its parent private conversation.
+        await CloseRelatedScenesBeforeConversationDeleteAsync(conversationId, ct);
+
         await using var db = await _factory.CreateDbContextAsync(ct);
         var conv = await db.Conversations.FirstOrDefaultAsync(c => c.Id == conversationId, ct);
         if (conv is null) return;
-        var messageIds = await db.Messages.Where(m => m.ConversationId == conversationId).Select(m => m.Id).ToListAsync(ct);
+
+        var deletedConversationIds = new List<int> { conversationId };
+        if (conv.Type == ConversationType.Private)
+        {
+            deletedConversationIds.AddRange(await db.Conversations
+                .Where(c => c.ParentConversationId == conversationId &&
+                            c.Type == ConversationType.Group &&
+                            c.Origin == ConversationOrigin.AutoScene)
+                .Select(c => c.Id)
+                .ToListAsync(ct));
+        }
+        deletedConversationIds = deletedConversationIds.Distinct().ToList();
+
+        var messageIds = await db.Messages.Where(m => deletedConversationIds.Contains(m.ConversationId))
+            .Select(m => m.Id).ToListAsync(ct);
         var attachments = await db.MessageAttachments.Where(a => messageIds.Contains(a.MessageId)).ToListAsync(ct);
         var storageKeys = attachments.Select(a => a.StorageKey).ToList();
-        var memories = await db.MemoryEntries.Where(m => m.ConversationId == conversationId).ToListAsync(ct);
+        var memories = await db.MemoryEntries
+            .Where(m => m.ConversationId != null && deletedConversationIds.Contains(m.ConversationId.Value))
+            .ToListAsync(ct);
         var memoryIds = memories.Select(memory => memory.Id).ToList();
         var memoryVectorIds = memories.Select(m => m.ExternalId)
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .Distinct(StringComparer.Ordinal)
             .ToList();
+
+        var sceneSessionIds = await db.Conversations
+            .Where(c => deletedConversationIds.Contains(c.Id) && c.SceneSessionId != null)
+            .Select(c => c.SceneSessionId!.Value)
+            .Distinct()
+            .ToListAsync(ct);
+        var sessions = await db.SceneSessions
+            .Where(session => sceneSessionIds.Contains(session.Id) && session.Status != SceneSessionStatus.Closed)
+            .ToListAsync(ct);
+        foreach (var session in sessions)
+        {
+            session.Status = SceneSessionStatus.Closed;
+            session.EndedAt = DateTime.UtcNow;
+            session.TransientConversationId = null;
+            if (string.IsNullOrWhiteSpace(session.Summary))
+                session.Summary = "关联会话已被删除，场景自动结束。";
+            session.ClosureReason = "删除会话";
+            if (string.IsNullOrWhiteSpace(session.FinalTitleSnapshot))
+                session.FinalTitleSnapshot = session.CurrentTitle;
+        }
+
+        var stories = await db.StorySessions
+            .Where(story => story.ActiveSceneConversationId != null &&
+                            deletedConversationIds.Contains(story.ActiveSceneConversationId.Value))
+            .ToListAsync(ct);
+        foreach (var story in stories)
+        {
+            story.ActiveSceneConversationId = null;
+            story.ActiveSceneSessionId = null;
+            story.Revision++;
+            story.UpdatedAt = DateTime.UtcNow;
+        }
+
         db.MessageAttachments.RemoveRange(attachments);
-        db.Messages.RemoveRange(db.Messages.Where(m => m.ConversationId == conversationId));
-        db.ConversationMembers.RemoveRange(db.ConversationMembers.Where(m => m.ConversationId == conversationId));
+        db.Messages.RemoveRange(db.Messages.Where(m => deletedConversationIds.Contains(m.ConversationId)));
+        db.ConversationMembers.RemoveRange(db.ConversationMembers.Where(m => deletedConversationIds.Contains(m.ConversationId)));
         db.MemoryEntryParticipants.RemoveRange(
             db.MemoryEntryParticipants.Where(binding => memoryIds.Contains(binding.MemoryEntryId)));
         db.MemoryEntries.RemoveRange(memories);
-        db.Conversations.Remove(conv);
+        db.Conversations.RemoveRange(db.Conversations.Where(c => deletedConversationIds.Contains(c.Id)));
         await db.SaveChangesAsync(ct);
         DeleteAttachmentFiles(storageKeys);
         if (_vectors is not null)
@@ -307,6 +365,69 @@ public class ChatHistoryService : IChatHistoryService
                     _logger.LogWarning(ex, "Failed to delete memory vector {VectorId} after deleting conversation {ConversationId}.",
                         vectorId, conversationId);
                 }
+            }
+        }
+
+        if (_storyRuntime is not null)
+        {
+            try
+            {
+                await _storyRuntime.GetOrCreateAsync(CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Story-lock repair after conversation deletion {ConversationId} failed.", conversationId);
+            }
+        }
+    }
+
+    private async Task CloseRelatedScenesBeforeConversationDeleteAsync(int conversationId, CancellationToken ct)
+    {
+        if (_sceneLifecycle is null) return;
+
+        List<int> sceneConversationIds = [];
+        await using (var db = await _factory.CreateDbContextAsync(ct))
+        {
+            var conv = await db.Conversations.AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == conversationId, ct);
+            if (conv is null) return;
+
+            if (conv.Type == ConversationType.Group &&
+                conv.Origin == ConversationOrigin.AutoScene &&
+                conv.SceneSessionId is int autoSceneSessionId)
+            {
+                var session = await db.SceneSessions.AsNoTracking()
+                    .FirstOrDefaultAsync(item => item.Id == autoSceneSessionId, ct);
+                if (session is { Status: not SceneSessionStatus.Closed, TransientConversationId: var transientId } &&
+                    transientId == conv.Id)
+                    sceneConversationIds.Add(conv.Id);
+            }
+            else if (conv.Type == ConversationType.Private)
+            {
+                sceneConversationIds = await db.Conversations
+                    .Where(c => c.ParentConversationId == conv.Id &&
+                                c.Type == ConversationType.Group &&
+                                c.Origin == ConversationOrigin.AutoScene &&
+                                c.SceneSessionId != null)
+                    .Select(c => c.Id)
+                    .ToListAsync(ct);
+            }
+        }
+
+        foreach (var sceneConversationId in sceneConversationIds)
+        {
+            try
+            {
+                await _sceneLifecycle.CloseAsync(
+                    sceneConversationId,
+                    "所属会话已被删除，场景自动结束。",
+                    "删除会话",
+                    ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to close scene {ConversationId} before deleting conversation {ParentConversationId}.",
+                    sceneConversationId, conversationId);
             }
         }
     }

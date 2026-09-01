@@ -16,7 +16,9 @@ public sealed record SceneDecision(
     string Location,
     string Reason,
     string Summary = "",
-    string SceneName = "");
+    string SceneName = "",
+    string DecisionSource = "",
+    IReadOnlyList<string>? PendingKnowledgeRoleNames = null);
 
 /// <summary>
 /// A pending automatic-scene opening that the UI can present for user confirmation

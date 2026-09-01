@@ -288,6 +288,7 @@ public class PromptContractTests
     [InlineData(KnowledgeRetrievalStatus.NoRelevantMatch, "不得猜测")]
     [InlineData(KnowledgeRetrievalStatus.Unavailable, "不得退化为自由编造")]
     [InlineData(KnowledgeRetrievalStatus.Disabled, "不得新增客观世界设定")]
+    [InlineData(KnowledgeRetrievalStatus.Indexing, "资料仍在整理")]
     public void MissingKnowledgeProducesExplicitStrictInstruction(
         KnowledgeRetrievalStatus status,
         string expected)

@@ -11,21 +11,28 @@ public interface IChatService
 {
     /// <summary>Sends user text and returns the assistant's final message.
     /// Streaming deltas are reported via <paramref name="streamingProgress"/>.
-    /// <paramref name="confirmSceneOpenAsync"/> is invoked before an automatic scene is created;
-    /// null preserves the legacy automatic-open behavior for callers without a UI.</summary>
+    /// <paramref name="confirmSceneOpenAsync"/> is invoked before an automatic scene is created and
+    /// <paramref name="confirmTimeAdvanceAsync"/> before narrative time changes; null rejects the
+    /// corresponding proposal so headless callers cannot bypass confirmation.</summary>
     Task<Message> SendAsync(
         int conversationId,
         string userText,
         IProgress<string>? streamingProgress = null,
         CancellationToken ct = default,
-        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null);
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null,
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null);
 
     /// <summary>
     /// Regenerates the latest assistant reply: the previous assistant message is deleted
     /// and a replacement is generated from the same preceding context without persisting
     /// a duplicate user message.
     /// </summary>
-    Task<Message> RegenerateAsync(int conversationId, IProgress<string>? streamingProgress = null, CancellationToken ct = default);
+    Task<Message> RegenerateAsync(
+        int conversationId,
+        IProgress<string>? streamingProgress = null,
+        CancellationToken ct = default,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null,
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null);
 
     /// <summary>Produces the role's greeting for a new (or empty) conversation.</summary>
     Task<Message> GreetAsync(int conversationId, CancellationToken ct = default);

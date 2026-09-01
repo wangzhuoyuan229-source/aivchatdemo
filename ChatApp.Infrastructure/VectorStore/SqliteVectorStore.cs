@@ -1,6 +1,7 @@
 using System.Text.Json;
 using ChatApp.Core.Models;
 using ChatApp.Core.Services;
+using ChatApp.Core.Settings;
 using ChatApp.Infrastructure.Data;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
@@ -119,11 +120,12 @@ public class SqliteVectorStore : IVectorStore
         int topK,
         double minScore = 0,
         IReadOnlySet<string>? allowedIds = null,
+        string? requiredProfile = null,
         CancellationToken ct = default)
     {
         if (topK <= 0) return Array.Empty<VectorSearchHit>();
         var list = await GetScopeAsync(scope, ct);
-        return Rank(list, queryVector, topK, minScore, allowedIds);
+        return Rank(list, queryVector, topK, minScore, allowedIds, requiredProfile);
     }
 
     internal static IReadOnlyList<VectorSearchHit> Rank(
@@ -131,13 +133,18 @@ public class SqliteVectorStore : IVectorStore
         float[] queryVector,
         int topK,
         double minScore,
-        IReadOnlySet<string>? allowedIds)
+        IReadOnlySet<string>? allowedIds,
+        string? requiredProfile = null)
     {
         if (topK <= 0) return Array.Empty<VectorSearchHit>();
         var hits = new List<VectorSearchHit>();
         foreach (var r in records)
         {
             if (allowedIds is not null && !allowedIds.Contains(r.Id)) continue;
+            if (!string.IsNullOrWhiteSpace(requiredProfile) &&
+                (!r.Metadata.TryGetValue(EmbeddingProfile.MetadataKey, out var profile) ||
+                 !string.Equals(profile, requiredProfile, StringComparison.Ordinal)))
+                continue;
             var score = Cosine(queryVector, r.Embedding);
             if (score > 0 && score >= minScore)
                 hits.Add(new VectorSearchHit { Record = r, Score = score });

@@ -64,6 +64,52 @@ public class SceneDirectorFastPathTests
             hasLocationTransition: false));
     }
 
+    [Theory]
+    [InlineData("接下来去检查设备。", true)]
+    [InlineData("第二天，我们出发去训练。", true)]
+    [InlineData("晚上一起用餐吧。", true)]
+    [InlineData("该找医生过来会诊了。", true)]
+    [InlineData("还记得我们昨天去的会议室吗？", false)]
+    [InlineData("下次去会议室开会再说。", false)]
+    [InlineData("会议室在二楼。", false)]
+    [InlineData("难道现在就要去会议室开会吗？", false)]
+    public void AutonomousSceneSignalsAreLowCostAndNegativeSafe(string userText, bool expected)
+    {
+        var transcript = "[用户] 今天的整理工作先到这里。";
+        Assert.Equal(expected, SceneDirectorService.NeedsPrivateDirectorModel(
+            transcript,
+            userText,
+            mentionedCandidateCount: 0,
+            hasLocationTransition: false));
+    }
+
+    [Fact]
+    public void KnowledgeEvidenceGateKeepsUnverifiedNamesOut()
+    {
+        var evidence = new[]
+        {
+            new KnowledgeHit { DocumentTitle = "凯尔希角色资料.txt", Content = "凯尔希负责医疗部事务。", DocumentId = 1 }
+        };
+
+        var names = SceneDirectorService.ParseAutomaticKnowledgeRoleNames(
+            """{"enteringKnowledgeRoleNames":["凯尔希","阿米娅"]}""",
+            evidence);
+
+        Assert.Equal(new[] { "凯尔希" }, names);
+    }
+
+    [Fact]
+    public void DecisionSourceFieldIsObservableAndPreservedByNormalization()
+    {
+        var normalized = SceneDirectorService.NormalizePrivateModelOpen(
+            new SceneDecision(SceneAction.Open, new[] { 2 }, Array.Empty<int>(), new[] { 2 }, "办公室", "x", DecisionSource: "corrected-model"),
+            "办公室",
+            new HashSet<int> { 2 });
+
+        Assert.NotNull(normalized);
+        Assert.Equal("corrected-model", normalized!.DecisionSource);
+    }
+
     [Fact]
     public void ParseDecisionInfersOpenWhenActionIsProseButEnteringRolesExist()
     {

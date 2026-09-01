@@ -90,7 +90,13 @@
                                 </Button.Flyout>
                             </Button>
                     </StackPanel>
-                    <controls:SecretTextBox Text="{Binding ApiKeyDisplay}" Margin="0,4,0,4"/>
+                    <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,4">
+                        <controls:SecretTextBox Grid.Column="0" Text="{Binding ApiKeyDisplay}"/>
+                        <Button Grid.Column="1" Classes="ghost" Content="更换 Key" Margin="8,0,0,0"
+                                Command="{Binding ReplaceApiKeyCommand}"/>
+                        <Button Grid.Column="2" Classes="ghost" Content="清除 Key" Margin="8,0,0,0"
+                                Command="{Binding ClearApiKeyCommand}"/>
+                    </Grid>
                     <TextBlock Text="{Binding ProviderHint}" FontSize="11" Foreground="{DynamicResource AccentBrush}"
                                Margin="0,0,0,12" TextWrapping="Wrap" IsVisible="{Binding ProviderHint, Converter={StaticResource StringToVis}}"/>
 
@@ -177,7 +183,13 @@
                                 </Button.Flyout>
                             </Button>
                         </StackPanel>
-                        <controls:SecretTextBox Text="{Binding EmbeddingApiKeyDisplay}" Margin="0,4,0,0"/>
+                        <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,0">
+                            <controls:SecretTextBox Grid.Column="0" Text="{Binding EmbeddingApiKeyDisplay}"/>
+                            <Button Grid.Column="1" Classes="ghost" Content="更换 Key" Margin="8,0,0,0"
+                                    Command="{Binding ReplaceEmbeddingApiKeyCommand}"/>
+                            <Button Grid.Column="2" Classes="ghost" Content="清除 Key" Margin="8,0,0,0"
+                                    Command="{Binding ClearEmbeddingApiKeyCommand}"/>
+                        </Grid>
                         <TextBlock Text="留空时沿用上方聊天端点和 Key；DeepSeek 不提供 Embedding 时，请填写其他远程服务。"
                                    FontSize="11" Foreground="{DynamicResource TextSubBrush}"
                                    Margin="0,8,0,0" TextWrapping="Wrap"/>
@@ -270,7 +282,13 @@
                                 </Button.Flyout>
                             </Button>
                         </StackPanel>
-                        <controls:SecretTextBox Text="{Binding VisionApiKeyDisplay}" Margin="0,4,0,0"/>
+                        <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,0">
+                            <controls:SecretTextBox Grid.Column="0" Text="{Binding VisionApiKeyDisplay}"/>
+                            <Button Grid.Column="1" Classes="ghost" Content="更换 Key" Margin="8,0,0,0"
+                                    Command="{Binding ReplaceVisionApiKeyCommand}"/>
+                            <Button Grid.Column="2" Classes="ghost" Content="清除 Key" Margin="8,0,0,0"
+                                    Command="{Binding ClearVisionApiKeyCommand}"/>
+                        </Grid>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,12,0,0" IsEnabled="{Binding AreIndividualModelsEnabled}">
                         <TextBlock Text="视觉模型或 Endpoint ID" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>

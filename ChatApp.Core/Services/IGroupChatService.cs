@@ -10,8 +10,9 @@ namespace ChatApp.Core.Services;
 public interface IGroupChatService
 {
     /// <summary>Returns all assistant messages produced this turn.
-    /// <paramref name="confirmSceneOpenAsync"/> is invoked before an automatic scene transition;
-    /// null preserves the legacy automatic-transition behavior for callers without a UI.</summary>
+    /// <paramref name="confirmSceneOpenAsync"/> is invoked before an automatic scene transition and
+    /// <paramref name="confirmTimeAdvanceAsync"/> before narrative time changes; null rejects the
+    /// corresponding proposal so headless callers cannot bypass confirmation.</summary>
     Task<GroupChatTurnResult> SendAsync(
         int conversationId,
         string userText,
@@ -19,5 +20,6 @@ public interface IGroupChatService
         CancellationToken ct = default,
         IReadOnlyList<int>? mentionedRoleIds = null,
         bool persistUserMessage = true,
-        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null);
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null,
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null);
 }

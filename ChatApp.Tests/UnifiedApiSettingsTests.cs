@@ -281,7 +281,7 @@ public class UnifiedApiSettingsTests
 
         viewModel.UnifiedPresetName = "自定义";
         viewModel.ApiBaseUrl = "https://api.deepseek.com/v1";
-        viewModel.ApiKey = "sk-test";
+        viewModel.ApiKeyDisplay = "sk-test";
         viewModel.EnableKnowledgeBase = true;
         viewModel.UseUnifiedApi = true;
 

@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
@@ -16,6 +17,7 @@ public sealed class SecretTextBox : TextBox
     public SecretTextBox()
     {
         PasswordChar = '●';
+        AutomationProperties.SetName(this, "密钥输入框（只显示掩码，不读取实际值）");
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() =>

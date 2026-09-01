@@ -54,6 +54,8 @@ public static class InfrastructureModule
         await MigrateSceneSessionsAsync(db, ct);
         // 共享剧情时间、完整对话轮次、场景锁和三轮记忆元数据。
         await MigrateStoryRuntimeAsync(db, ct);
+        // 角色/会话删除可能遗留悬空的活动场景锁；启动时幂等修复历史脏数据。
+        await MigrateSceneLockIntegrityAsync(db, ct);
         // 计划 3：消息/会话查询索引（幂等）。
         await MigratePlan3IndexesAsync(db, ct);
         // v1.4.5: upgrade the former SiliconFlow recommendation and invalidate
@@ -738,6 +740,90 @@ public static class InfrastructureModule
             using (var recoverInterruptedTurns = new SqliteCommand(
                 "UPDATE \"DialogueTurns\" SET \"Status\"=2,\"CompletedAt\"=CURRENT_TIMESTAMP WHERE \"Status\"=0;", conn))
                 await recoverInterruptedTurns.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            await conn.CloseAsync();
+        }
+    }
+
+    /// <summary>
+    /// Repairs databases left behind by older role/conversation deletion paths:
+    /// clears StorySessions locks that point at missing or invalid auto-scene
+    /// conversations, and closes orphaned active SceneSessions. Idempotent.
+    /// </summary>
+    internal static async Task MigrateSceneLockIntegrityAsync(AppDbContext db, CancellationToken ct)
+    {
+        var conn = db.Database.GetDbConnection() as SqliteConnection;
+        if (conn is null) return;
+
+        await conn.OpenAsync(ct);
+        try
+        {
+            var storyColumns = await ReadColumnsAsync(conn, "StorySessions", ct);
+            var sceneColumns = await ReadColumnsAsync(conn, "SceneSessions", ct);
+            var conversationColumns = await ReadColumnsAsync(conn, "Conversations", ct);
+            var roleColumns = await ReadColumnsAsync(conn, "Roles", ct);
+            if (storyColumns.Count == 0 || sceneColumns.Count == 0 ||
+                conversationColumns.Count == 0 || roleColumns.Count == 0)
+                return;
+
+            await using var transaction = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+
+            using (var clearDanglingLocks = new SqliteCommand(
+                """
+                UPDATE "StorySessions"
+                SET "ActiveSceneConversationId" = NULL,
+                    "ActiveSceneSessionId" = NULL,
+                    "Revision" = "Revision" + 1,
+                    "UpdatedAt" = CURRENT_TIMESTAMP
+                WHERE "ActiveSceneConversationId" IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM "Conversations" c
+                      JOIN "SceneSessions" s ON s."Id" = c."SceneSessionId"
+                      WHERE c."Id" = "StorySessions"."ActiveSceneConversationId"
+                        AND c."Type" = 1
+                        AND c."Origin" = 1
+                        AND s."Id" = "StorySessions"."ActiveSceneSessionId"
+                        AND s."Status" = 1
+                        AND s."TransientConversationId" = c."Id"
+                  );
+                """,
+                conn,
+                transaction))
+            {
+                await clearDanglingLocks.ExecuteNonQueryAsync(ct);
+            }
+
+            using (var closeOrphanSessions = new SqliteCommand(
+                """
+                UPDATE "SceneSessions"
+                SET "Status" = 3,
+                    "EndedAt" = COALESCE("EndedAt", CURRENT_TIMESTAMP),
+                    "TransientConversationId" = NULL,
+                    "Summary" = CASE WHEN "Summary" = ''
+                        THEN '关联会话或角色已被删除，场景由启动完整性修复自动关闭。'
+                        ELSE "Summary" END,
+                    "ClosureReason" = CASE WHEN "ClosureReason" = ''
+                        THEN 'integrity-repair' ELSE "ClosureReason" END,
+                    "FinalTitleSnapshot" = CASE WHEN "FinalTitleSnapshot" = ''
+                        THEN "CurrentTitle" ELSE "FinalTitleSnapshot" END
+                WHERE "Status" IN (0, 1, 2)
+                  AND (
+                    ("TransientConversationId" IS NOT NULL
+                        AND "TransientConversationId" NOT IN (SELECT "Id" FROM "Conversations"))
+                    OR "ParentConversationId" NOT IN (SELECT "Id" FROM "Conversations")
+                    OR "MainRoleId" NOT IN (SELECT "Id" FROM "Roles")
+                  );
+                """,
+                conn,
+                transaction))
+            {
+                await closeOrphanSessions.ExecuteNonQueryAsync(ct);
+            }
+
+            await transaction.CommitAsync(ct);
         }
         finally
         {

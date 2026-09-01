@@ -1,6 +1,7 @@
 using ChatApp.AI.SemanticKernel;
 using ChatApp.Core.Models;
 using ChatApp.Core.Services;
+using ChatApp.Core.Settings;
 using ChatApp.Infrastructure.Data;
 using ChatApp.Infrastructure.Repositories;
 using ChatApp.Infrastructure.VectorStore;
@@ -27,6 +28,125 @@ public class KnowledgeRetrievalTests
         var hit = Assert.Single(hits);
         Assert.Equal("allowed-good", hit.Record.Id);
         Assert.InRange(hit.Score, 0.79, 0.81);
+    }
+
+    [Fact]
+    public void VectorRankingExcludesMissingOrStaleEmbeddingProfiles()
+    {
+        var current = Record("current", 1, 0);
+        current.Metadata[EmbeddingProfile.MetadataKey] = "current-profile";
+        var stale = Record("stale", 1, 0);
+        stale.Metadata[EmbeddingProfile.MetadataKey] = "old-profile";
+        var missing = Record("missing", 1, 0);
+
+        var hits = SqliteVectorStore.Rank(
+            new[] { current, stale, missing },
+            new[] { 1f, 0f },
+            10,
+            0,
+            allowedIds: null,
+            requiredProfile: "current-profile");
+
+        var hit = Assert.Single(hits);
+        Assert.Equal("current", hit.Record.Id);
+    }
+
+    [Fact]
+    public async Task RetrievalDefersWhileReindexIsIncompleteAndPassesProfileFingerprint()
+    {
+        var databasePath = NewDatabasePath();
+        try
+        {
+            var settings = new AiSettings
+            {
+                UseUnifiedApi = true,
+                ApiBaseUrl = "https://api.siliconflow.cn/v1",
+                EmbeddingModel = AiSettings.DefaultEmbeddingModel
+            };
+            var expectedProfile = EmbeddingProfile.CreateFingerprint(settings);
+            var factory = await CreateSeededFactoryAsync(databasePath);
+            var vectors = new FakeVectorStore(new[]
+            {
+                Record("doc1_chunk1", 1, 0)
+            });
+            var service = new KnowledgeService(
+                factory,
+                new FakeEmbeddingService(),
+                vectors,
+                NullLogger<KnowledgeService>.Instance,
+                configuration: new FixedConfigurationService(settings),
+                maintenance: new FixedMaintenanceService(new EmbeddingReindexState
+                {
+                    Profile = expectedProfile,
+                    Completed = false
+                }));
+
+            var result = await service.RetrieveAsync(new KnowledgeRetrievalRequest
+            {
+                Query = "问题",
+                AllowedGroupIds = new[] { 1 },
+                TopK = 1
+            });
+
+            Assert.Equal(KnowledgeRetrievalStatus.Indexing, result.Status);
+            Assert.Null(vectors.LastRequiredProfile);
+        }
+        finally
+        {
+            DeleteDatabase(databasePath);
+        }
+    }
+
+
+
+    [Fact]
+    public async Task RetrievalPassesCurrentProfileWhenReindexCompleted()
+    {
+        var databasePath = NewDatabasePath();
+        try
+        {
+            var settings = new AiSettings
+            {
+                UseUnifiedApi = true,
+                ApiBaseUrl = "https://api.siliconflow.cn/v1",
+                EmbeddingModel = AiSettings.DefaultEmbeddingModel
+            };
+            var expectedProfile = EmbeddingProfile.CreateFingerprint(settings);
+            var factory = await CreateSeededFactoryAsync(databasePath);
+            var record = Record("doc1_chunk1", 1, 0);
+            record.Metadata[EmbeddingProfile.MetadataKey] = expectedProfile;
+            var vectors = new FakeVectorStore(new[] { record });
+            var service = new KnowledgeService(
+                factory,
+                new FakeEmbeddingService(),
+                vectors,
+                NullLogger<KnowledgeService>.Instance,
+                configuration: new FixedConfigurationService(settings),
+                maintenance: new FixedMaintenanceService(new EmbeddingReindexState
+                {
+                    Profile = expectedProfile,
+                    KnowledgeCompleted = true,
+                    MemoryCompleted = true,
+                    Completed = true
+                }));
+
+            var result = await service.RetrieveAsync(new KnowledgeRetrievalRequest
+            {
+                Query = "问题",
+                AllowedGroupIds = new[] { 1 },
+                TopK = 1,
+                MinScore = 0,
+                ContextCharBudget = 200,
+                NeighborRadius = 0
+            });
+
+            Assert.Equal(KnowledgeRetrievalStatus.Found, result.Status);
+            Assert.Equal(expectedProfile, vectors.LastRequiredProfile);
+        }
+        finally
+        {
+            DeleteDatabase(databasePath);
+        }
     }
 
     [Fact]
@@ -307,6 +427,7 @@ public class KnowledgeRetrievalTests
     {
         private readonly IReadOnlyList<VectorRecord> _records;
         public IReadOnlySet<string>? LastAllowedIds { get; private set; }
+        public string? LastRequiredProfile { get; private set; }
         public VectorRecord? LastUpsert { get; private set; }
 
         public FakeVectorStore(IReadOnlyList<VectorRecord> records) => _records = records;
@@ -317,10 +438,12 @@ public class KnowledgeRetrievalTests
             int topK,
             double minScore = 0,
             IReadOnlySet<string>? allowedIds = null,
+            string? requiredProfile = null,
             CancellationToken ct = default)
         {
             LastAllowedIds = allowedIds;
-            return Task.FromResult(SqliteVectorStore.Rank(_records, queryVector, topK, minScore, allowedIds));
+            LastRequiredProfile = requiredProfile;
+            return Task.FromResult(SqliteVectorStore.Rank(_records, queryVector, topK, minScore, allowedIds, requiredProfile));
         }
 
         public Task UpsertAsync(VectorRecord record, CancellationToken ct = default)
@@ -331,5 +454,25 @@ public class KnowledgeRetrievalTests
         public Task UpsertBatchAsync(IEnumerable<VectorRecord> records, CancellationToken ct = default) => Task.CompletedTask;
         public Task DeleteAsync(string id, CancellationToken ct = default) => Task.CompletedTask;
         public Task DeleteByScopeAsync(string scope, CancellationToken ct = default) => Task.CompletedTask;
+    }
+
+    private sealed class FixedConfigurationService(AiSettings settings) : IConfigurationService
+    {
+        public Task<AiSettings> LoadAsync(CancellationToken ct = default) => Task.FromResult(settings);
+        public Task SaveAsync(AiSettings settings, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<bool> IsConfiguredAsync(CancellationToken ct = default) => Task.FromResult(true);
+    }
+
+    private sealed class FixedMaintenanceService(EmbeddingReindexState state) : IEmbeddingIndexMaintenanceService
+    {
+        public event EventHandler<EmbeddingIndexProgress>? ProgressChanged { add { } remove { } }
+
+        public Task RebuildPendingAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task<EmbeddingReindexState?> GetStateAsync(CancellationToken ct = default) =>
+            Task.FromResult<EmbeddingReindexState?>(state);
+        public Task<EmbeddingIndexProgress?> GetProgressAsync(CancellationToken ct = default) =>
+            Task.FromResult<EmbeddingIndexProgress?>(null);
+        public Task<EmbeddingReindexState> MarkPendingAsync(string profile, CancellationToken ct = default) =>
+            Task.FromResult(new EmbeddingReindexState { Profile = profile });
     }
 }

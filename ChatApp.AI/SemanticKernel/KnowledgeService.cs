@@ -1,5 +1,6 @@
 using ChatApp.Core.Models;
 using ChatApp.Core.Services;
+using ChatApp.Core.Settings;
 using ChatApp.Infrastructure.Data;
 using ChatApp.AI.Plugins;
 using Microsoft.EntityFrameworkCore;
@@ -20,6 +21,8 @@ public class KnowledgeService : IKnowledgeService
     private readonly IVectorStore _vectors;
     private readonly ILogger<KnowledgeService> _logger;
     private readonly IImageDescriptionService? _imageDescriptions;
+    private readonly IConfigurationService? _configuration;
+    private readonly IEmbeddingIndexMaintenanceService? _maintenance;
     private readonly SemaphoreSlim _persistenceGate = new(1, 1);
 
     public KnowledgeService(
@@ -27,13 +30,17 @@ public class KnowledgeService : IKnowledgeService
         IEmbeddingService embedding,
         IVectorStore vectors,
         ILogger<KnowledgeService> logger,
-        IImageDescriptionService? imageDescriptions = null)
+        IImageDescriptionService? imageDescriptions = null,
+        IConfigurationService? configuration = null,
+        IEmbeddingIndexMaintenanceService? maintenance = null)
     {
         _factory = factory;
         _embedding = embedding;
         _vectors = vectors;
         _logger = logger;
         _imageDescriptions = imageDescriptions;
+        _configuration = configuration;
+        _maintenance = maintenance;
     }
 
     public async Task<IReadOnlyList<KnowledgeDocument>> ListDocumentsAsync(CancellationToken ct = default)
@@ -85,6 +92,7 @@ public class KnowledgeService : IKnowledgeService
     {
 
         var text = await DocumentLoader.LoadAsync(filePath, ct);
+        var profile = await GetCurrentEmbeddingProfileAsync(ct);
         var charCount = text.Length;
         var chunks = TextChunker.Chunk(text);
         if (chunks.Count == 0) chunks = new List<string> { text };
@@ -130,7 +138,12 @@ public class KnowledgeService : IKnowledgeService
                     Scope = TextScope,
                     Content = chunks[i],
                     Embedding = embeddings[i],
-                    Metadata = new() { ["documentId"] = doc.Id.ToString(), ["index"] = i.ToString() }
+                    Metadata = new()
+                    {
+                        ["documentId"] = doc.Id.ToString(),
+                        ["index"] = i.ToString(),
+                        [EmbeddingProfile.MetadataKey] = profile ?? string.Empty
+                    }
                 });
 
                 chunkRows.Add(new KnowledgeChunk
@@ -397,6 +410,7 @@ public class KnowledgeService : IKnowledgeService
             progress?.Report((2, 4));
 
             var semanticContent = BuildImageSemanticContent(fileName, sourceRelativePath, description.Description, description.Tags);
+            var profile = await GetCurrentEmbeddingProfileAsync(ct);
             var embedding = await _embedding.EmbedAsync(semanticContent, ct);
             progress?.Report((3, 4));
 
@@ -436,7 +450,12 @@ public class KnowledgeService : IKnowledgeService
                         Scope = ImageScope,
                         Content = semanticContent,
                         Embedding = embedding,
-                        Metadata = new() { ["documentId"] = doc.Id.ToString(), ["kind"] = "image" }
+                        Metadata = new()
+                        {
+                            ["documentId"] = doc.Id.ToString(),
+                            ["kind"] = "image",
+                            [EmbeddingProfile.MetadataKey] = profile ?? string.Empty
+                        }
                     }, ct);
                     db.KnowledgeChunks.Add(new KnowledgeChunk
                     {
@@ -487,6 +506,16 @@ public class KnowledgeService : IKnowledgeService
         if (string.IsNullOrWhiteSpace(request.Query))
             return KnowledgeRetrievalResult.NoRelevantMatch("查询为空");
 
+        var requiredProfile = await GetCurrentEmbeddingProfileAsync(ct);
+        if (_maintenance is not null)
+        {
+            var reindexState = await _maintenance.GetStateAsync(ct);
+            if (reindexState is { Completed: false })
+                return KnowledgeRetrievalResult.Indexing(
+                    $"知识索引重建中；当前不返回旧模型命中，完成后自动恢复检索。");
+        }
+
+
         var groupIds = request.AllowedGroupIds.Where(id => id > 0).Distinct().ToArray();
         if (groupIds.Length == 0)
             return KnowledgeRetrievalResult.NoRelevantMatch("角色未绑定知识分组");
@@ -530,6 +559,7 @@ public class KnowledgeService : IKnowledgeService
                 Math.Clamp(request.TopK, 1, 50),
                 Math.Clamp(request.MinScore, 0, 1),
                 textAllowedIds,
+                requiredProfile,
                 ct);
         var directImageHits = imageAllowedIds.Count == 0
             ? Array.Empty<VectorSearchHit>()
@@ -539,6 +569,7 @@ public class KnowledgeService : IKnowledgeService
                 Math.Clamp(request.ImageTopK, 1, 20),
                 Math.Clamp(request.ImageMinScore, 0, 1),
                 imageAllowedIds,
+                requiredProfile,
                 ct);
 
         var textResult = BuildTextHits(
@@ -585,6 +616,14 @@ public class KnowledgeService : IKnowledgeService
             ImageHits = imageResult
         };
     }
+
+    private async Task<string?> GetCurrentEmbeddingProfileAsync(CancellationToken ct)
+    {
+        if (_configuration is null) return null;
+        var settings = await _configuration.LoadAsync(ct);
+        return EmbeddingProfile.CreateFingerprint(settings);
+    }
+
 
     private static IReadOnlyList<KnowledgeHit> BuildTextHits(
         IReadOnlyList<VectorSearchHit> directHits,
@@ -768,6 +807,7 @@ public class KnowledgeService : IKnowledgeService
             existing.SourceRelativePath,
             description,
             tags);
+        var profile = await GetCurrentEmbeddingProfileAsync(ct);
         var embedding = await _embedding.EmbedAsync(semantic, ct);
 
         await _persistenceGate.WaitAsync(ct);
@@ -790,7 +830,12 @@ public class KnowledgeService : IKnowledgeService
                 Scope = ImageScope,
                 Content = semantic,
                 Embedding = embedding,
-                Metadata = new() { ["documentId"] = documentId.ToString(), ["kind"] = "image" }
+                Metadata = new()
+                {
+                    ["documentId"] = documentId.ToString(),
+                    ["kind"] = "image",
+                    [EmbeddingProfile.MetadataKey] = profile ?? string.Empty
+                }
             }, ct);
             await db.SaveChangesAsync(ct);
         }

@@ -41,13 +41,18 @@
             </Grid>
         </Border>
 
-        <!-- 导入进度条 -->
-        <Border Grid.Row="1" Background="{DynamicResource WarnSoftBrush}" Padding="20,8" IsVisible="{Binding IsImporting, Converter={StaticResource Bool2Vis}}">
-            <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Grid.Column="0" Text="{Binding ProgressText}" Foreground="{DynamicResource WarnBrush}" FontSize="12" TextWrapping="Wrap"/>
-                <Button Grid.Column="1" Classes="ghost" Content="取消导入" Command="{Binding CancelImportCommand}" Margin="12,0,0,0"/>
-            </Grid>
-        </Border>
+        <!-- 导入进度条 / 向量索引重建进度 -->
+        <StackPanel Grid.Row="1" Spacing="6">
+            <Border Background="{DynamicResource WarnSoftBrush}" Padding="20,8" IsVisible="{Binding IsImporting, Converter={StaticResource Bool2Vis}}">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Text="{Binding ProgressText}" Foreground="{DynamicResource WarnBrush}" FontSize="12" TextWrapping="Wrap"/>
+                    <Button Grid.Column="1" Classes="ghost" Content="取消导入" Command="{Binding CancelImportCommand}" Margin="12,0,0,0"/>
+                </Grid>
+            </Border>
+            <Border Background="{DynamicResource WarnSoftBrush}" Padding="20,8" IsVisible="{Binding IsIndexing, Converter={StaticResource Bool2Vis}}">
+                <TextBlock Text="{Binding IndexProgressText}" Foreground="{DynamicResource WarnBrush}" FontSize="12" TextWrapping="Wrap"/>
+            </Border>
+        </StackPanel>
 
         <!-- 批量操作工具栏（仅批量模式显示） -->
         <Border Grid.Row="2" Background="{DynamicResource InfoSoftBrush}" BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,0,0,1" Padding="20,10"

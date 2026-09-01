@@ -64,6 +64,24 @@ public class KnowledgeImageSelectionTests
     }
 
     [Fact]
+    public void RuntimeMarkersAreParsedAndNeverReachVisibleStream()
+    {
+        var raw = "她合上最后一份文件，窗外已经入夜。[[time-advance]][[scene-change:食堂]]";
+        var result = KnowledgeImageSelection.Parse(raw, Candidates);
+        var filter = new KnowledgeImageSelection.StreamFilter();
+        var visible = filter.Push("她合上最后一份文件[[time-") +
+                      filter.Push("advance]]，准备离开。[[scene-change:食堂]]") +
+                      filter.Complete();
+
+        Assert.True(result.TimeAdvanceRequested);
+        Assert.True(result.SceneChangeRequested);
+        Assert.Equal("她合上最后一份文件，窗外已经入夜。", result.Text);
+        Assert.Equal("她合上最后一份文件，准备离开。", visible);
+        Assert.DoesNotContain("time-advance", visible);
+        Assert.DoesNotContain("scene-change", visible);
+    }
+
+    [Fact]
     public void SuggestedRepliesAcceptChineseAndUnderscoreVariants()
     {
         var raw = "需要你决定。" +

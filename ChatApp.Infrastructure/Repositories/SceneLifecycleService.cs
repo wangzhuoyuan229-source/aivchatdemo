@@ -25,10 +25,14 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
     public async Task<Conversation?> FindActiveForParentAsync(int parentConversationId, CancellationToken ct = default)
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
-        return await db.Conversations.AsNoTracking().FirstOrDefaultAsync(c =>
-            c.Origin == ConversationOrigin.AutoScene &&
-            c.ParentConversationId == parentConversationId &&
-            c.Type == ConversationType.Group, ct);
+        return await (from conversation in db.Conversations.AsNoTracking()
+                      join session in db.SceneSessions.AsNoTracking()
+                          on conversation.SceneSessionId equals session.Id
+                      where conversation.Origin == ConversationOrigin.AutoScene &&
+                            conversation.ParentConversationId == parentConversationId &&
+                            conversation.Type == ConversationType.Group &&
+                            session.Status == SceneSessionStatus.Active
+                      select conversation).FirstOrDefaultAsync(ct);
     }
 
     public async Task<Conversation?> FindActiveForRoleAsync(int roleId, CancellationToken ct = default)
@@ -37,8 +41,11 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
         return await (from conversation in db.Conversations.AsNoTracking()
                       join member in db.ConversationMembers.AsNoTracking()
                           on conversation.Id equals member.ConversationId
+                      join session in db.SceneSessions.AsNoTracking()
+                          on conversation.SceneSessionId equals session.Id
                       where conversation.Origin == ConversationOrigin.AutoScene &&
                             conversation.Type == ConversationType.Group &&
+                            session.Status == SceneSessionStatus.Active &&
                             member.RoleId == roleId &&
                             member.Presence == SceneParticipantPresence.Present
                       orderby conversation.UpdatedAt descending

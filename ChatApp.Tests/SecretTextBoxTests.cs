@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using ChatApp.UI.Controls;
@@ -16,6 +17,10 @@ public class SecretTextBoxTests
 
         Assert.Equal(SecretTextBox.MaskedAutomationValue, provider.Value);
         Assert.NotEqual("sk-super-secret-value", provider.Value);
+
+        var automationName = AutomationProperties.GetName(box);
+        Assert.False(string.IsNullOrWhiteSpace(automationName));
+        Assert.DoesNotContain("sk-super-secret-value", automationName, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

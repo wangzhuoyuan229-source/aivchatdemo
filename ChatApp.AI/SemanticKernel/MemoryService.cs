@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -25,7 +26,9 @@ public class MemoryService : IMemoryService
     private readonly IVectorStore _vectors;
     private readonly IChatHistoryService _history;
     private readonly IConfigurationService _config;
+    private readonly IEmbeddingIndexMaintenanceService? _maintenance;
     private readonly ILogger<MemoryService> _logger;
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _processingGates = new(StringComparer.Ordinal);
 
     /// <summary>Shared recall dedup so repeated similar questions skip embedding + search (3.3).</summary>
     private readonly ScopedQueryCache<IReadOnlyList<VectorSearchHit>> _recallCache = new();
@@ -36,13 +39,15 @@ public class MemoryService : IMemoryService
         IVectorStore vectors,
         IChatHistoryService history,
         IConfigurationService config,
-        ILogger<MemoryService> logger)
+        ILogger<MemoryService> logger,
+        IEmbeddingIndexMaintenanceService? maintenance = null)
     {
         _factory = factory;
         _embedding = embedding;
         _vectors = vectors;
         _history = history;
         _config = config;
+        _maintenance = maintenance;
         _logger = logger;
     }
 
@@ -202,11 +207,27 @@ public class MemoryService : IMemoryService
 
     public async Task ProcessConversationAsync(int conversationId, CancellationToken ct = default)
     {
-        var settings = await _config.LoadAsync(ct);
         var conv = await _history.GetConversationAsync(conversationId, ct);
         if (conv is null) return;
 
         if (conv.Type == ConversationType.Private && conv.RoleId is null) return;
+        var gateKey = BuildProcessingGateKey(conv);
+        var gate = _processingGates.GetOrAdd(gateKey, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            await ProcessConversationCoreAsync(conv, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task ProcessConversationCoreAsync(Conversation conv, CancellationToken ct)
+    {
+        var conversationId = conv.Id;
+        var settings = await _config.LoadAsync(ct);
         var progressKey = $"memconv:{conversationId}";
         var batchSize = Math.Max(2, settings.MemoryBatchSize);
 
@@ -280,6 +301,14 @@ public class MemoryService : IMemoryService
         }
     }
 
+    private static string BuildProcessingGateKey(Conversation conversation)
+    {
+        if (conversation.StorySessionId is not int storySessionId)
+            return $"legacy:{conversation.Id}";
+        var (scopeKind, scopeId) = ResolveMemoryScope(conversation);
+        return $"story:{storySessionId}:{(int)scopeKind}:{scopeId}";
+    }
+
     private async Task<bool> HasCompletedTrackedBatchAsync(
         Conversation conversation,
         CancellationToken ct)
@@ -313,11 +342,18 @@ public class MemoryService : IMemoryService
     public async Task<IReadOnlyList<VectorSearchHit>> RecallSharedAsync(string query, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(query)) return Array.Empty<VectorSearchHit>();
-        var key = NormalizeQuery(query);
+        if (await IsReindexPendingAsync(ct))
+        {
+            _logger.LogInformation("Shared memory recall deferred while the embedding index is rebuilding.");
+            return Array.Empty<VectorSearchHit>();
+        }
+
+        var settings = await _config.LoadAsync(ct);
+        var profile = EmbeddingProfile.CreateFingerprint(settings);
+        var key = $"{profile}|{NormalizeQuery(query)}";
         if (_recallCache.TryGet(SharedScope, key, out var cached))
             return await AddSourceRoleMetadataAsync(cached, ct);
 
-        var settings = await _config.LoadAsync(ct);
         var qv = await _embedding.EmbedAsync(query, ct);
         var hits = await _vectors.SearchAsync(
             qv,
@@ -325,6 +361,7 @@ public class MemoryService : IMemoryService
             settings.MemoryTopK,
             minScore: 0,
             allowedIds: null,
+            requiredProfile: EmbeddingProfile.CreateFingerprint(settings),
             ct: ct);
         var enrichedHits = await AddSourceRoleMetadataAsync(hits, ct);
         _recallCache.Set(SharedScope, key, enrichedHits);
@@ -337,6 +374,14 @@ public class MemoryService : IMemoryService
         int topK,
         CancellationToken ct)
     {
+        if (await IsReindexPendingAsync(ct))
+        {
+            _logger.LogInformation("Visible memory recall deferred while the embedding index is rebuilding.");
+            return Array.Empty<VectorSearchHit>();
+        }
+
+        var settings = await _config.LoadAsync(ct);
+        var requiredProfile = EmbeddingProfile.CreateFingerprint(settings);
         await using var db = await _factory.CreateDbContextAsync(ct);
         var participantMemoryIds = db.MemoryEntryParticipants
             .Where(binding => binding.RoleId == roleId)
@@ -365,6 +410,7 @@ public class MemoryService : IMemoryService
                     limit,
                     minScore: 0,
                     allowedIds: indexedIds,
+                    requiredProfile: requiredProfile,
                     ct: ct));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -482,6 +528,7 @@ public class MemoryService : IMemoryService
         // Re-embed under the same vector key so recall reflects the edit immediately.
         try
         {
+            var settings = await _config.LoadAsync(ct);
             var vector = await _embedding.EmbedAsync(normalized, ct);
             await _vectors.UpsertAsync(new VectorRecord
             {
@@ -489,7 +536,11 @@ public class MemoryService : IMemoryService
                 Scope = SharedScope,
                 Content = normalized,
                 Embedding = vector,
-                Metadata = new Dictionary<string, string> { [SourceRoleIdKey] = entry.RoleId.ToString() }
+                Metadata = new Dictionary<string, string>
+                {
+                    [SourceRoleIdKey] = entry.RoleId.ToString(),
+                    [EmbeddingProfile.MetadataKey] = EmbeddingProfile.CreateFingerprint(settings)
+                }
             }, ct);
         }
         catch (Exception ex)
@@ -814,8 +865,10 @@ public class MemoryService : IMemoryService
         var entry = await readDb.MemoryEntries.AsNoTracking().FirstAsync(item => item.Id == memoryId, ct);
         try
         {
+            var settings = await _config.LoadAsync(ct);
+            var profile = EmbeddingProfile.CreateFingerprint(settings);
             var vector = await _embedding.EmbedAsync(entry.Content, ct);
-            await _vectors.UpsertAsync(CreateMemoryRecord(entry.ExternalId, entry.RoleId, entry.Content, vector), ct);
+            await _vectors.UpsertAsync(CreateMemoryRecord(entry.ExternalId, entry.RoleId, entry.Content, vector, profile), ct);
             await using var updateDb = await _factory.CreateDbContextAsync(ct);
             var tracked = await updateDb.MemoryEntries.FirstAsync(item => item.Id == memoryId, ct);
             tracked.IndexStatus = MemoryIndexStatus.Indexed;
@@ -952,6 +1005,7 @@ public class MemoryService : IMemoryService
                         .ToList()))
                 .ToArray();
 
+        var profile = EmbeddingProfile.CreateFingerprint(settings);
         var storedCount = 0;
         foreach (var sourceBatch in sourceBatches)
         {
@@ -960,7 +1014,7 @@ public class MemoryService : IMemoryService
             var fallback = BuildFallbackSummary(sourceBatch.Messages);
             var summaries = await SummarizeAsync(settings, summaryChat, summaryKernel, transcript, fallback, ct);
             storedCount += await UpsertAutomaticMemoriesAsync(
-                sourceBatch.RoleId, conversationId, batch[0].Id.ToString(), summaries, ct);
+                sourceBatch.RoleId, conversationId, batch[0].Id.ToString(), summaries, profile, ct);
         }
         return storedCount;
     }
@@ -988,12 +1042,13 @@ public class MemoryService : IMemoryService
                 settings, summaryChat, summaryKernel, entry.Content, fallback, ct);
             if (summaries.Count == 0) continue;
 
+            var profile = EmbeddingProfile.CreateFingerprint(settings);
             var vectors = await _embedding.EmbedBatchAsync(summaries, ct);
             var records = new List<VectorRecord>(summaries.Count);
             for (var index = 0; index < summaries.Count; index++)
             {
                 var externalId = index == 0 ? entry.ExternalId : $"{entry.ExternalId}:summary:{index}";
-                records.Add(CreateMemoryRecord(externalId, entry.RoleId, summaries[index], vectors[index]));
+                records.Add(CreateMemoryRecord(externalId, entry.RoleId, summaries[index], vectors[index], profile));
                 if (index == 0)
                 {
                     entry.Content = summaries[index];
@@ -1021,6 +1076,7 @@ public class MemoryService : IMemoryService
         int conversationId,
         string batchKey,
         IReadOnlyList<string> summaries,
+        string profile,
         CancellationToken ct)
     {
         if (summaries.Count == 0) return 0;
@@ -1031,7 +1087,7 @@ public class MemoryService : IMemoryService
         {
             var externalId = $"mem:{sourceRoleId}:{conversationId}:{batchKey}:{index}";
             externalIds.Add(externalId);
-            records.Add(CreateMemoryRecord(externalId, sourceRoleId, summaries[index], vectors[index]));
+            records.Add(CreateMemoryRecord(externalId, sourceRoleId, summaries[index], vectors[index], profile));
         }
         await _vectors.UpsertBatchAsync(records, ct);
 
@@ -1058,15 +1114,31 @@ public class MemoryService : IMemoryService
         return summaries.Count;
     }
 
-    private static VectorRecord CreateMemoryRecord(string externalId, int sourceRoleId, string content, float[] vector) =>
+    private static VectorRecord CreateMemoryRecord(
+        string externalId,
+        int sourceRoleId,
+        string content,
+        float[] vector,
+        string profile) =>
         new()
         {
             Id = externalId,
             Scope = SharedScope,
             Content = content,
             Embedding = vector,
-            Metadata = new Dictionary<string, string> { [SourceRoleIdKey] = sourceRoleId.ToString() }
+            Metadata = new Dictionary<string, string>
+            {
+                [SourceRoleIdKey] = sourceRoleId.ToString(),
+                [EmbeddingProfile.MetadataKey] = profile
+            }
         };
+
+    private async Task<bool> IsReindexPendingAsync(CancellationToken ct)
+    {
+        if (_maintenance is null) return false;
+        var state = await _maintenance.GetStateAsync(ct);
+        return state is { Completed: false };
+    }
 
     private async Task<IReadOnlyList<string>> SummarizeAsync(
         AiSettings settings,

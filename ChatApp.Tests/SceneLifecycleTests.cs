@@ -478,6 +478,25 @@ public sealed class SceneLifecycleTests
             evidence));
     }
 
+    [Theory]
+    [InlineData("她推开会议室的门，阿米娅已经在桌边等候。")]
+    [InlineData("阿米娅推门而入，随即加入讨论。")]
+    [InlineData("办公室的工作结束后，两人来到会议室，早会正式开始。")]
+    public void AssistantCompletedSceneActionsTriggerLocalFallback(string text)
+    {
+        Assert.True(SceneDirectorService.ShouldAnalyzeAssistantSceneCue(text, "办公室"));
+    }
+
+    [Theory]
+    [InlineData("她计划明天去会议室找阿米娅。")]
+    [InlineData("她回想起阿米娅推门而入的那次会议。")]
+    [InlineData("如果有人加入讨论，事情也许会简单些。")]
+    [InlineData("她提到会议室，然后继续整理文件。")]
+    public void AssistantPlansAndRecollectionsDoNotTriggerSceneFallback(string text)
+    {
+        Assert.False(SceneDirectorService.ShouldAnalyzeAssistantSceneCue(text, "办公室"));
+    }
+
     [Fact]
     public async Task DirectorOpensForRoleEntryLocationTransitionOrBoth()
     {
@@ -565,7 +584,10 @@ public sealed class SceneLifecycleTests
                 services,
                 NullLogger<ChatOrchestrator>.Instance);
 
-            var reply = await chat.SendAsync(parent.Id, "去休息室？");
+            var reply = await chat.SendAsync(
+                parent.Id,
+                "去休息室？",
+                confirmSceneOpenAsync: (_, _) => Task.FromResult(true));
 
             Assert.Equal(1, groupChat.CallCount);
             Assert.NotNull(reply.NavigateToConversationId);
@@ -636,7 +658,7 @@ public sealed class SceneLifecycleTests
     }
 
     [Fact]
-    public async Task KnowledgeMeetingNodeRecoversSingleCandidateWithoutDirectorModel()
+    public async Task AssistantKnowledgeMeetingDefersTemporaryRoleUntilMaterialization()
     {
         var path = NewPath();
         try
@@ -688,18 +710,25 @@ public sealed class SceneLifecycleTests
                 knowledge,
                 NullLogger<SceneDirectorService>.Instance);
 
-            // No API key: the model path returns null and the deterministic
-            // single-candidate knowledge recovery must still open the meeting scene.
-            var decision = await director.AnalyzePrivateAsync(
+            // No API key: deterministic recovery proposes the knowledge role, but
+            // assistant-authored proposals must not create it before confirmation.
+            var decision = await director.AnalyzeAssistantPrivateAsync(
                 parent,
                 (await roles.GetAsync(1))!,
-                "（出门开早会）");
+                "现在开始早会，负责人已经准备好任务地图。");
 
             Assert.Equal(SceneAction.Open, decision.Action);
-            var hidden = Assert.Single(await roles.GetAllIncludingHiddenAsync(), role => role.IsHiddenSceneRole);
+            Assert.Empty(decision.EnteringRoleIds);
+            Assert.Equal(new[] { "阿米娅" }, decision.PendingKnowledgeRoleNames);
+            Assert.DoesNotContain(await roles.GetAllIncludingHiddenAsync(), role => role.IsHiddenSceneRole);
+
+            var materialized = await director.MaterializeKnowledgeRolesAsync(
+                (await roles.GetAsync(1))!,
+                decision.PendingKnowledgeRoleNames!);
+
+            var hidden = Assert.Single(materialized);
             Assert.Equal("阿米娅", hidden.Name);
-            Assert.Equal(new[] { hidden.Id }, decision.EnteringRoleIds);
-            Assert.Equal(new[] { hidden.Id }, decision.TargetRoleIds);
+            Assert.True(hidden.IsHiddenSceneRole);
             Assert.Equal("会议室", decision.Location);
         }
         finally { Delete(path); }
@@ -830,7 +859,10 @@ public sealed class SceneLifecycleTests
                 services,
                 NullLogger<ChatOrchestrator>.Instance);
 
-            var reply = await chat.SendAsync(parent.Id, "（去技术部找「可露希尔」看监控）");
+            var reply = await chat.SendAsync(
+                parent.Id,
+                "（去技术部找「可露希尔」看监控）",
+                confirmSceneOpenAsync: (_, _) => Task.FromResult(true));
 
             Assert.Equal(1, groupChat.CallCount);
             Assert.NotNull(reply.NavigateToConversationId);
@@ -847,6 +879,173 @@ public sealed class SceneLifecycleTests
         }
         finally { Delete(path); }
     }
+
+
+    [Fact]
+    public async Task DeletingMainRoleWithActiveSceneClearsStoryLockAndAllowsSameNameRecreation()
+    {
+        var path = NewPath();
+        try
+        {
+            var factory = new Factory(path);
+            int mainRoleId;
+            int guestRoleId;
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                var mainRole = new Role { Name = "凯尔希" };
+                var guestRole = new Role { Name = "阿米娅" };
+                db.Roles.AddRange(mainRole, guestRole);
+                await db.SaveChangesAsync();
+                mainRoleId = mainRole.Id;
+                guestRoleId = guestRole.Id;
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var lifecycle = new SceneLifecycleService(factory);
+            var parent = await history.CreateConversationAsync(mainRoleId, "凯尔希私聊");
+            var scene = await lifecycle.OpenAsync(new SceneOpenRequest(
+                parent.Id,
+                mainRoleId,
+                [(guestRoleId, SceneParticipantSource.UserIntroduced)],
+                0,
+                "会议室",
+                SceneName: "作战会议"));
+
+            await using (var beforeDelete = await factory.CreateDbContextAsync())
+            {
+                var story = await beforeDelete.StorySessions.SingleAsync();
+                Assert.Equal(scene.Id, story.ActiveSceneConversationId);
+                Assert.Equal(scene.SceneSessionId, story.ActiveSceneSessionId);
+            }
+
+            var roles = new RoleService(factory, NullLogger<RoleService>.Instance, sceneLifecycle: lifecycle);
+            await roles.DeleteAsync(mainRoleId);
+
+            await using var verify = await factory.CreateDbContextAsync();
+            Assert.Null(await verify.Roles.FindAsync(mainRoleId));
+            Assert.NotNull(await verify.Roles.FindAsync(guestRoleId));
+            Assert.Null(await history.GetConversationAsync(parent.Id));
+            Assert.Null(await history.GetConversationAsync(scene.Id));
+            var storyAfterDelete = await verify.StorySessions.SingleAsync();
+            Assert.Null(storyAfterDelete.ActiveSceneConversationId);
+            Assert.Null(storyAfterDelete.ActiveSceneSessionId);
+            var session = await verify.SceneSessions.SingleAsync();
+            Assert.Equal(SceneSessionStatus.Closed, session.Status);
+            Assert.Null(session.TransientConversationId);
+
+            var recreated = await roles.CreateAsync(new Role { Name = "凯尔希" });
+            var newConversation = await history.CreateConversationAsync(recreated.Id, "新凯尔希私聊");
+            var runtime = new StoryRuntimeService(factory);
+            Assert.Null((await runtime.GetOrCreateAsync()).ActiveSceneConversationId);
+            var turn = await runtime.StartTurnAsync(newConversation.Id);
+            Assert.Equal(ConversationType.Private, (await history.GetConversationAsync(newConversation.Id))!.Type);
+            Assert.Equal(newConversation.Id, turn.ConversationId);
+        }
+        finally { Delete(path); }
+    }
+
+    [Fact]
+    public async Task DeletingGuestFromActiveSceneKeepsSceneOpenAndRefreshesSceneState()
+    {
+        var path = NewPath();
+        try
+        {
+            var factory = new Factory(path);
+            int mainRoleId;
+            int guestRoleId;
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                var mainRole = new Role { Name = "凯尔希" };
+                var guestRole = new Role { Name = "阿米娅" };
+                db.Roles.AddRange(mainRole, guestRole);
+                await db.SaveChangesAsync();
+                mainRoleId = mainRole.Id;
+                guestRoleId = guestRole.Id;
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var lifecycle = new SceneLifecycleService(factory);
+            var parent = await history.CreateConversationAsync(mainRoleId, "凯尔希私聊");
+            var scene = await lifecycle.OpenAsync(new SceneOpenRequest(
+                parent.Id,
+                mainRoleId,
+                [(guestRoleId, SceneParticipantSource.UserIntroduced)],
+                0,
+                "会议室",
+                SceneName: "作战会议"));
+
+            var roles = new RoleService(factory, NullLogger<RoleService>.Instance, sceneLifecycle: lifecycle);
+            await roles.DeleteAsync(guestRoleId);
+
+            await using var verify = await factory.CreateDbContextAsync();
+            Assert.Null(await verify.Roles.FindAsync(guestRoleId));
+            Assert.NotNull(await verify.Roles.FindAsync(mainRoleId));
+            Assert.NotNull(await history.GetConversationAsync(scene.Id));
+            var members = await history.GetMembersAsync(scene.Id);
+            Assert.Equal([mainRoleId], members.Select(member => member.RoleId));
+            Assert.DoesNotContain("阿米娅", (await history.GetConversationAsync(scene.Id))!.Title);
+            var story = await verify.StorySessions.SingleAsync();
+            Assert.Equal(scene.Id, story.ActiveSceneConversationId);
+            var session = await verify.SceneSessions.SingleAsync();
+            Assert.Equal(SceneSessionStatus.Active, session.Status);
+            var guestParticipant = await verify.SceneSessionParticipants.SingleAsync(participant => participant.RoleId == guestRoleId);
+            Assert.NotNull(guestParticipant.LeftAt);
+            var runtime = new StoryRuntimeService(factory);
+            var turn = await runtime.StartTurnAsync(scene.Id);
+            Assert.Equal(scene.Id, turn.ConversationId);
+        }
+        finally { Delete(path); }
+    }
+
+    [Fact]
+    public async Task DeletingParentPrivateConversationClosesItsActiveAutoSceneAndClearsStoryLock()
+    {
+        var path = NewPath();
+        try
+        {
+            var factory = new Factory(path);
+            int mainRoleId;
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                var mainRole = new Role { Name = "凯尔希" };
+                db.Roles.Add(mainRole);
+                await db.SaveChangesAsync();
+                mainRoleId = mainRole.Id;
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var lifecycle = new SceneLifecycleService(factory);
+            var parent = await history.CreateConversationAsync(mainRoleId, "凯尔希私聊");
+            var scene = await lifecycle.OpenAsync(new SceneOpenRequest(
+                parent.Id,
+                mainRoleId,
+                Array.Empty<(int RoleId, SceneParticipantSource Source)>(),
+                0,
+                "办公室",
+                SceneName: "办公室会谈"));
+
+            var historyWithSceneCleanup = new ChatHistoryService(
+                factory,
+                NullLogger<ChatHistoryService>.Instance,
+                sceneLifecycle: lifecycle);
+            await historyWithSceneCleanup.DeleteConversationAsync(parent.Id);
+
+            Assert.Null(await history.GetConversationAsync(parent.Id));
+            Assert.Null(await history.GetConversationAsync(scene.Id));
+            await using var verify = await factory.CreateDbContextAsync();
+            var story = await verify.StorySessions.SingleAsync();
+            Assert.Null(story.ActiveSceneConversationId);
+            Assert.Null(story.ActiveSceneSessionId);
+            var session = await verify.SceneSessions.SingleAsync();
+            Assert.Equal(SceneSessionStatus.Closed, session.Status);
+            Assert.Null(session.TransientConversationId);
+        }
+        finally { Delete(path); }
+    }
+
 
     [Fact]
     public async Task SceneMigrationUpgradesOldTablesIdempotently()
@@ -921,7 +1120,8 @@ public sealed class SceneLifecycleTests
             CancellationToken ct = default,
             IReadOnlyList<int>? mentionedRoleIds = null,
             bool persistUserMessage = true,
-            Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null)
+            Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null,
+            Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null)
         {
             CallCount++;
             var members = await history.GetMembersAsync(conversationId, ct);

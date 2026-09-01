@@ -105,11 +105,16 @@ public partial class ChatViewModel : ViewModelBase
     /// <summary>Applies reading preferences loaded from UI settings.</summary>
     public void ApplyUiSettings(UiSettings settings) => ChatFontSize = settings.ChatFontSize;
 
-    public async Task LoadAsync(int conversationId)
+    public async Task<bool> LoadAsync(int conversationId)
     {
         CancelActiveRequest();
         var conv = await _history.GetConversationAsync(conversationId);
-        if (conv is null) return;
+        if (conv is null)
+        {
+            ClearConversation();
+            StatusText = "会话不存在，请重新选择角色。";
+            return false;
+        }
         Conversation = conv;
         IsGroupMode = false;
         GroupMemberAvatars.Clear();
@@ -125,6 +130,7 @@ public partial class ChatViewModel : ViewModelBase
         Messages.Clear();
         await LoadLatestMessagesAsync(conversationId);
         UpdateMessageOperationFlags();
+        return true;
     }
 
     /// <summary>Loads the most recent <see cref="MessagePageSize"/> messages into the list.</summary>
@@ -156,11 +162,16 @@ public partial class ChatViewModel : ViewModelBase
             IsLoadingEarlier = false;
         }
     }
-    public async Task LoadGroupAsync(int conversationId)
+    public async Task<bool> LoadGroupAsync(int conversationId)
     {
         CancelActiveRequest();
         var conv = await _history.GetConversationAsync(conversationId);
-        if (conv is null) return;
+        if (conv is null)
+        {
+            ClearConversation();
+            StatusText = "场景会话不存在，已返回角色库。";
+            return false;
+        }
         Conversation = conv;
         IsGroupMode = true;
         ConversationAvatar = conv.Avatar;
@@ -193,6 +204,7 @@ public partial class ChatViewModel : ViewModelBase
         Messages.Clear();
         await LoadLatestMessagesAsync(conversationId);
         UpdateMessageOperationFlags();
+        return true;
     }
 
     /// <summary>清空当前对话状态（删除当前会话或退出对话时调用）。</summary>
@@ -282,6 +294,7 @@ public partial class ChatViewModel : ViewModelBase
         Title = role.Name;
         ConversationAvatar = role.Avatar;
         ConversationSubtitle = role.Description;
+        await RefreshNarrativeHeaderAsync(conv);
         Messages.Clear();
         SetSuggestedReplies(null);
 
@@ -352,7 +365,12 @@ public partial class ChatViewModel : ViewModelBase
         try
         {
             var final = await _chat.SendAsync(
-                Conversation.Id, text, progress, _cts.Token, ConfirmSceneOpenAsync);
+                Conversation.Id,
+                text,
+                progress,
+                _cts.Token,
+                confirmSceneOpenAsync: ConfirmSceneOpenAsync,
+                confirmTimeAdvanceAsync: ConfirmTimeAdvanceAsync);
             if (final.NavigateToConversationId is int sceneConversationId)
             {
                 await _navigation.OpenConversationAsync(sceneConversationId);
@@ -388,6 +406,9 @@ public partial class ChatViewModel : ViewModelBase
     private Task<bool> ConfirmSceneOpenAsync(SceneOpenProposal proposal, CancellationToken ct) =>
         _dialogs.ConfirmAsync(proposal.Message, proposal.Title);
 
+    private Task<bool> ConfirmTimeAdvanceAsync(NarrativeTimeAdvanceProposal proposal, CancellationToken ct) =>
+        _dialogs.ConfirmAsync(proposal.Message, proposal.Title);
+
     /// <summary>Group-chat send: one user bubble, then N streaming speaker bubbles driven by events.</summary>
     private async Task SendGroupAsync(string text, IReadOnlyList<int>? mentionedRoleIds = null)
     {
@@ -408,7 +429,8 @@ public partial class ChatViewModel : ViewModelBase
                 _cts.Token,
                 mentionedRoleIds,
                 persistUserMessage: true,
-                confirmSceneOpenAsync: ConfirmSceneOpenAsync);
+                confirmSceneOpenAsync: ConfirmSceneOpenAsync,
+                confirmTimeAdvanceAsync: ConfirmTimeAdvanceAsync);
             if (result.NavigateToConversationId is int targetConversationId)
                 await _navigation.OpenConversationAsync(targetConversationId);
         }
@@ -619,7 +641,12 @@ public partial class ChatViewModel : ViewModelBase
             Messages.Add(streamingBubble);
 
             var progress = new Progress<string>(delta => streamingBubble.Content += delta);
-            var final = await _chat.RegenerateAsync(Conversation.Id, progress, _cts.Token);
+            var final = await _chat.RegenerateAsync(
+                Conversation.Id,
+                progress,
+                _cts.Token,
+                confirmSceneOpenAsync: ConfirmSceneOpenAsync,
+                confirmTimeAdvanceAsync: ConfirmTimeAdvanceAsync);
             streamingBubble.Id = final.Id;
             streamingBubble.Content = final.Content;
             streamingBubble.SetAttachments(final.Attachments);

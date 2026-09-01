@@ -11,12 +11,14 @@ namespace ChatApp.AI.SemanticKernel;
 internal static partial class KnowledgeImageSelection
 {
     private static readonly string[] MarkerPrefixes =
-        ["[[knowledge-image", "[[suggested-reply", "[[suggested_reply", "[[建议回复"];
+        ["[[knowledge-image", "[[suggested-reply", "[[suggested_reply", "[[建议回复", "[[time-advance", "[[scene-change"];
 
     internal sealed record Result(
         string Text,
         IReadOnlyList<int> DocumentIds,
-        IReadOnlyList<string> SuggestedReplies);
+        IReadOnlyList<string> SuggestedReplies,
+        bool TimeAdvanceRequested,
+        bool SceneChangeRequested);
 
     public static Result Parse(string raw, IReadOnlyCollection<KnowledgeImageHit> candidates, int maxImages = 3)
     {
@@ -39,8 +41,12 @@ internal static partial class KnowledgeImageSelection
             .ToList();
 
         var clean = ImageMarkerRegex().Replace(raw, string.Empty);
-        clean = SuggestionMarkerRegex().Replace(clean, string.Empty).Trim();
-        return new Result(clean, selected, suggestions);
+        clean = SuggestionMarkerRegex().Replace(clean, string.Empty);
+        var timeAdvanceRequested = TimeAdvanceMarkerRegex().IsMatch(clean);
+        var sceneChangeRequested = SceneChangeMarkerRegex().IsMatch(clean);
+        clean = TimeAdvanceMarkerRegex().Replace(clean, string.Empty);
+        clean = SceneChangeMarkerRegex().Replace(clean, string.Empty).Trim();
+        return new Result(clean, selected, suggestions, timeAdvanceRequested, sceneChangeRequested);
     }
 
     internal sealed class StreamFilter
@@ -99,7 +105,9 @@ internal static partial class KnowledgeImageSelection
             var tail = _pending.ToString();
             _pending.Clear();
             tail = ImageMarkerRegex().Replace(tail, string.Empty);
-            return SuggestionMarkerRegex().Replace(tail, string.Empty);
+            tail = SuggestionMarkerRegex().Replace(tail, string.Empty);
+            tail = TimeAdvanceMarkerRegex().Replace(tail, string.Empty);
+            return SceneChangeMarkerRegex().Replace(tail, string.Empty);
         }
 
         private static int LongestMarkerPrefixSuffix(StringBuilder value)
@@ -147,4 +155,10 @@ internal static partial class KnowledgeImageSelection
 
     [GeneratedRegex(@"\[\[(?:suggested-reply|suggested_reply|建议回复)\s*[:：]\s*([^\]\r\n]*)\]\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SuggestionMarkerRegex();
+
+    [GeneratedRegex(@"\[\[time-advance(?:\s*:\s*[^\]\r\n]*)?\s*\]\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TimeAdvanceMarkerRegex();
+
+    [GeneratedRegex(@"\[\[scene-change(?:\s*:\s*[^\]\r\n]*)?\s*\]\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SceneChangeMarkerRegex();
 }

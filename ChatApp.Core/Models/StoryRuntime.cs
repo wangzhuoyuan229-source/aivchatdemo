@@ -6,6 +6,32 @@ public enum NarrativePeriod
     PM = 1
 }
 
+public enum NarrativeTimeAdvanceSource
+{
+    User = 0,
+    Assistant = 1
+}
+
+/// <summary>A non-persisted narrative-clock change awaiting explicit user confirmation.</summary>
+public sealed record NarrativeTimeAdvanceProposal(
+    int FromDayIndex,
+    NarrativePeriod FromPeriod,
+    int? FromMinuteOfDay,
+    int ToDayIndex,
+    NarrativePeriod ToPeriod,
+    int? ToMinuteOfDay,
+    string Reason,
+    NarrativeTimeAdvanceSource Source)
+{
+    public string Title => "推进剧情时间？";
+
+    public string Message =>
+        $"检测到{(Source == NarrativeTimeAdvanceSource.User ? "你的表达" : "AI角色的回复")}可能推进剧情时间。\n" +
+        $"当前：{NarrativeDisplay.FormatTime(FromDayIndex, FromPeriod, FromMinuteOfDay)}\n" +
+        $"目标：{NarrativeDisplay.FormatTime(ToDayIndex, ToPeriod, ToMinuteOfDay)}\n" +
+        $"依据：{Reason}\n\n是否推进？";
+}
+
 public enum DialogueTurnStatus
 {
     Started = 0,

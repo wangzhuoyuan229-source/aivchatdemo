@@ -17,10 +17,9 @@ namespace ChatApp.Tests;
 /// </summary>
 public sealed class LiveMemoryApiTests
 {
-    [Fact]
+    [LiveFact("CHATAPP_RUN_LIVE_MEMORY_TEST")]
     public async Task ConfiguredProvidersSummarizeRecallAndApplyMemoryBeforeReply()
     {
-        if (Environment.GetEnvironmentVariable("CHATAPP_RUN_LIVE_MEMORY_TEST") != "1") return;
         var settings = await LoadLiveSettingsAsync();
         Assert.False(string.IsNullOrWhiteSpace(settings.ResolveEmbeddingApiKey()), "本机设置未配置 Embedding API Key。");
         Assert.False(string.IsNullOrWhiteSpace(settings.EmbeddingModel), "本机设置未配置 Embedding 模型。");

@@ -214,6 +214,7 @@ public sealed class KnowledgeFolderImportTests
             int topK,
             double minScore = 0,
             IReadOnlySet<string>? allowedIds = null,
+            string? requiredProfile = null,
             CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<VectorSearchHit>>(Array.Empty<VectorSearchHit>());
 

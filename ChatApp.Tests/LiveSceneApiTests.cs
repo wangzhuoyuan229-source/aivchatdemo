@@ -19,10 +19,9 @@ namespace ChatApp.Tests;
 /// </summary>
 public sealed class LiveSceneApiTests
 {
-    [Fact]
+    [LiveFact("CHATAPP_RUN_LIVE_SCENE_TEST")]
     public async Task ConfiguredModelHandlesSceneRoutingAndLongFormRoleplay()
     {
-        if (Environment.GetEnvironmentVariable("CHATAPP_RUN_LIVE_SCENE_TEST") != "1") return;
         var settings = await LoadLiveSettingsAsync();
 
         var (kernel, chat) = ChatKernelProvider.Shared.GetRuntime(settings);
@@ -54,10 +53,9 @@ public sealed class LiveSceneApiTests
         Assert.Contains("阿米娅", content);
     }
 
-    [Fact]
+    [LiveFact("CHATAPP_RUN_LIVE_SCENE_TEST")]
     public async Task ConfiguredModelCreatesAndRetiresGroundedTemporaryRoleInIsolatedDatabase()
     {
-        if (Environment.GetEnvironmentVariable("CHATAPP_RUN_LIVE_SCENE_TEST") != "1") return;
         var settings = await LoadLiveSettingsAsync();
         Assert.False(string.IsNullOrWhiteSpace(settings.ResolveEmbeddingApiKey()), "本机设置未配置 Embedding API Key。");
         Assert.False(string.IsNullOrWhiteSpace(settings.EmbeddingModel), "本机设置未配置 Embedding 模型。");
@@ -172,7 +170,8 @@ public sealed class LiveSceneApiTests
                 scene.Id,
                 triggerText,
                 mentionedRoleIds: [temporaryRole.Id],
-                persistUserMessage: false);
+                persistUserMessage: false,
+                confirmSceneOpenAsync: (_, _) => Task.FromResult(true));
             var liveReply = Assert.Single(liveTurn.Messages);
             Assert.Equal(temporaryRole.Id, liveReply.RoleId);
             Assert.Equal("阿米娅", liveReply.SpeakerNameSnapshot);
@@ -183,7 +182,8 @@ public sealed class LiveSceneApiTests
             var transitionTurn = await groupChat.SendAsync(
                 scene.Id,
                 "和阿米娅一起去休息室。",
-                mentionedRoleIds: [temporaryRole.Id]);
+                mentionedRoleIds: [temporaryRole.Id],
+                confirmSceneOpenAsync: (_, _) => Task.FromResult(true));
             Assert.NotNull(transitionTurn.NavigateToConversationId);
             Assert.NotEqual(scene.Id, transitionTurn.NavigateToConversationId);
             Assert.Null(await history.GetConversationAsync(scene.Id));

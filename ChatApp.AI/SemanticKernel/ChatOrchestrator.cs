@@ -48,12 +48,19 @@ public class ChatOrchestrator : IChatService
         _logger = logger;
     }
 
+    /// <summary>
+    /// Sends a private-chat turn. When the scene director proposes an automatic
+    /// scene, <paramref name="confirmSceneOpenAsync"/> is invoked before any
+    /// <see cref="ISceneLifecycleService.OpenAsync"/> call. UI callers must pass a
+    /// user-facing confirmation dialog; a null callback rejects the proposal.
+    /// </summary>
     public async Task<Message> SendAsync(
         int conversationId,
         string userText,
         IProgress<string>? streamingProgress = null,
         CancellationToken ct = default,
-        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null)
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null,
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null)
     {
         if (string.IsNullOrWhiteSpace(userText))
             throw new ArgumentException("消息不能为空。", nameof(userText));
@@ -69,6 +76,7 @@ public class ChatOrchestrator : IChatService
         var storyRuntime = _services.GetService<IStoryRuntimeService>();
         DialogueTurn? dialogueTurn = null;
         StoryRuntimeSnapshot? storySnapshot = null;
+        var suppressAssistantSceneProposal = false;
 
         try
         {
@@ -94,7 +102,13 @@ public class ChatOrchestrator : IChatService
             if (storyRuntime is not null && dialogueTurn is not null)
             {
                 await storyRuntime.AttachUserMessageAsync(dialogueTurn.Id, userMsg.Id, ct);
-                storySnapshot = await storyRuntime.ApplyTimeCueAsync(dialogueTurn.Id, userText, ct);
+                var timeProposal = await storyRuntime.PreviewTimeCueAsync(
+                    dialogueTurn.Id, userText, NarrativeTimeAdvanceSource.User, ct);
+                if (timeProposal is not null && confirmTimeAdvanceAsync is not null &&
+                    await confirmTimeAdvanceAsync(timeProposal, ct))
+                {
+                    storySnapshot = await storyRuntime.ApplyTimeCueAsync(dialogueTurn.Id, userText, ct);
+                }
             }
 
             var sceneDirector = _services.GetService<ISceneDirectorService>();
@@ -107,74 +121,37 @@ public class ChatOrchestrator : IChatService
                 telemetry.SceneDirectorMs = ChatTurnTelemetry.ElapsedMs(sceneDirectorStarted);
                 if (decision.Action == SceneAction.Open)
                 {
-                    var guests = new List<(int RoleId, SceneParticipantSource Source)>();
-                    var guestNames = new List<string>();
-                    var unboundTemporaryRoleIds = new List<int>();
-                    foreach (var id in decision.EnteringRoleIds)
+                    suppressAssistantSceneProposal = true;
+                    var sceneMessage = await TryOpenSceneAsync(
+                        conversation,
+                        role,
+                        userText,
+                        userMsg.Id,
+                        decision,
+                        sceneLifecycle,
+                        groupChat,
+                        confirmSceneOpenAsync,
+                        confirmTimeAdvanceAsync,
+                        ct);
+                    if (sceneMessage is not null)
                     {
-                        var guest = await _roles.GetAsync(id, ct);
-                        if (guest is { IsHiddenSceneRole: true, CreatedForSceneSessionId: null })
-                            unboundTemporaryRoleIds.Add(guest.Id);
-                        var explicitUserIntroduction = guest is not null &&
-                            userText.Contains(guest.Name, StringComparison.OrdinalIgnoreCase);
-                        if (guest is not null)
-                            guestNames.Add(guest.Name);
-                        guests.Add((id, explicitUserIntroduction
-                            ? SceneParticipantSource.UserIntroduced
-                            : SceneParticipantSource.AiIntroduced));
-                    }
-
-                    var proposal = BuildSceneOpenProposal(
-                        guestNames, decision.Location, decision.SceneName, initial: true);
-                    var confirmed = confirmSceneOpenAsync is null ||
-                        await confirmSceneOpenAsync(proposal, ct);
-                    if (!confirmed)
-                    {
-                        await DeleteUnboundTemporaryRolesAsync(unboundTemporaryRoleIds);
-                        decision = new SceneDecision(
-                            SceneAction.None,
-                            Array.Empty<int>(),
-                            Array.Empty<int>(),
-                            Array.Empty<int>(),
-                            decision.Location,
-                            "用户拒绝进入临时场景");
-                    }
-                    else
-                    {
-                        Conversation scene;
-                        try
-                        {
-                            scene = await sceneLifecycle.OpenAsync(new SceneOpenRequest(
-                                conversation.Id,
-                                role.Id,
-                                guests,
-                                userMsg.Id,
-                                decision.Location,
-                                SceneName: decision.SceneName), ct);
-                        }
-                        catch
-                        {
-                            await DeleteUnboundTemporaryRolesAsync(unboundTemporaryRoleIds);
-                            throw;
-                        }
-                        var groupTurn = await groupChat.SendAsync(
-                            scene.Id, userText, null, ct, decision.TargetRoleIds, persistUserMessage: false);
-                        var last = groupTurn.Messages.LastOrDefault() ?? new Message
-                        {
-                            ConversationId = scene.Id,
-                            RoleId = role.Id,
-                            Author = MessageAuthor.Assistant,
-                            Content = "（场景中的其他人已经加入对话。）"
-                        };
-                        last.NavigateToConversationId = scene.Id;
-                        telemetry.ResponseChars = last.Content.Length;
-                        return last;
+                        telemetry.ResponseChars = sceneMessage.Content.Length;
+                        return sceneMessage;
                     }
                 }
             }
 
             var reply = await GenerateReplyAsync(
-                conversationId, role, settings, streamingProgress, ct, dialogueTurn, storySnapshot, telemetry);
+                conversationId,
+                role,
+                settings,
+                streamingProgress,
+                ct,
+                dialogueTurn,
+                storySnapshot,
+                telemetry,
+                suppressAssistantSceneProposal ? null : confirmSceneOpenAsync,
+                confirmTimeAdvanceAsync);
             if (storyRuntime is not null && dialogueTurn is not null)
                 await storyRuntime.CompleteTurnAsync(dialogueTurn.Id, ct);
             await ProcessMemoryBestEffortAsync(conversationId, ct);
@@ -193,7 +170,12 @@ public class ChatOrchestrator : IChatService
         }
     }
 
-    public async Task<Message> RegenerateAsync(int conversationId, IProgress<string>? streamingProgress = null, CancellationToken ct = default)
+    public async Task<Message> RegenerateAsync(
+        int conversationId,
+        IProgress<string>? streamingProgress = null,
+        CancellationToken ct = default,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null,
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null)
     {
         var telemetry = new ChatTurnTelemetry { Scope = "private-regenerate" };
         var turnStarted = ChatTurnTelemetry.StartTimestamp();
@@ -227,7 +209,16 @@ public class ChatOrchestrator : IChatService
         try
         {
             var reply = await GenerateReplyAsync(
-                conversationId, role, settings, streamingProgress, ct, dialogueTurn, storySnapshot, telemetry);
+                conversationId,
+                role,
+                settings,
+                streamingProgress,
+                ct,
+                dialogueTurn,
+                storySnapshot,
+                telemetry,
+                confirmSceneOpenAsync,
+                confirmTimeAdvanceAsync);
             if (storyRuntime is not null && dialogueTurn is not null)
                 await storyRuntime.CompleteTurnAsync(dialogueTurn.Id, ct);
             await ProcessMemoryBestEffortAsync(conversationId, ct);
@@ -269,7 +260,9 @@ public class ChatOrchestrator : IChatService
         CancellationToken ct,
         DialogueTurn? dialogueTurn = null,
         StoryRuntimeSnapshot? storySnapshot = null,
-        ChatTurnTelemetry? telemetry = null)
+        ChatTurnTelemetry? telemetry = null,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null,
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null)
     {
         telemetry ??= new ChatTurnTelemetry { Scope = "private-reply" };
 
@@ -356,7 +349,7 @@ public class ChatOrchestrator : IChatService
         if (string.IsNullOrWhiteSpace(reply))
             reply = "（未收到模型回复，请检查网络或模型名称。）";
         var suggestedReplies = await SuggestedReplyPostProcessor.EnsureAsync(
-            reply, selection.SuggestedReplies, settings, ct);
+            reply, selection.SuggestedReplies, settings, ct, _logger);
 
         var attachments = await _knowledge.CreateMessageAttachmentSnapshotsAsync(selection.DocumentIds, ct);
 
@@ -384,6 +377,45 @@ public class ChatOrchestrator : IChatService
             Attachments = attachments.ToList()
         }, ct);
 
+        if (dialogueTurn is not null &&
+            _services.GetService<IStoryRuntimeService>() is { } runtime)
+        {
+            var timeProposal = await runtime.PreviewTimeCueAsync(
+                dialogueTurn.Id, reply, NarrativeTimeAdvanceSource.Assistant, ct);
+            if (timeProposal is not null && confirmTimeAdvanceAsync is not null &&
+                await confirmTimeAdvanceAsync(timeProposal, ct))
+            {
+                storySnapshot = await runtime.ApplyAssistantTimeCueAsync(
+                    dialogueTurn.Id, assistantMsg.Id, reply, ct);
+            }
+        }
+
+        if (confirmSceneOpenAsync is not null &&
+            _services.GetService<ISceneDirectorService>() is { } sceneDirector &&
+            _services.GetService<ISceneLifecycleService>() is { } sceneLifecycle)
+        {
+            var currentConversation = await _history.GetConversationAsync(conversationId, ct);
+            if (currentConversation is not null &&
+                (selection.SceneChangeRequested ||
+                 SceneDirectorService.ShouldAnalyzeAssistantSceneCue(reply, currentConversation.SceneLocation)))
+            {
+                var decision = await sceneDirector.AnalyzeAssistantPrivateAsync(
+                    currentConversation, role, reply, ct);
+                if (decision.Action == SceneAction.Open)
+                {
+                    await TryOpenSceneAfterReplyAsync(
+                        currentConversation,
+                        role,
+                        assistantMsg,
+                        decision,
+                        sceneDirector,
+                        sceneLifecycle,
+                        confirmSceneOpenAsync,
+                        ct);
+                }
+            }
+        }
+
         // P2: affinity update (best effort, optional).
         if (settings.EnableAffinity)
         {
@@ -404,6 +436,85 @@ public class ChatOrchestrator : IChatService
         }
 
         return assistantMsg;
+    }
+
+    /// <summary>
+    /// Commits an assistant-authored scene proposal after its visible reply has
+    /// already been persisted. It opens and navigates only after confirmation and
+    /// deliberately does not trigger a nested group reply in the same turn.
+    /// </summary>
+    internal async Task<bool> TryOpenSceneAfterReplyAsync(
+        Conversation parentConversation,
+        Role mainRole,
+        Message assistantMessage,
+        SceneDecision decision,
+        ISceneDirectorService? sceneDirector,
+        ISceneLifecycleService sceneLifecycle,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync,
+        CancellationToken ct)
+    {
+        if (decision.Action != SceneAction.Open) return false;
+
+        var guests = new List<(int RoleId, SceneParticipantSource Source)>();
+        var guestNames = new List<string>();
+        var unboundTemporaryRoleIds = new List<int>();
+        foreach (var roleId in decision.EnteringRoleIds.Distinct())
+        {
+            var guest = await _roles.GetAsync(roleId, ct);
+            if (guest is null) continue;
+            if (guest is { IsHiddenSceneRole: true, CreatedForSceneSessionId: null })
+                unboundTemporaryRoleIds.Add(guest.Id);
+            guests.Add((guest.Id, SceneParticipantSource.AiIntroduced));
+            guestNames.Add(guest.Name);
+        }
+        var pendingNames = decision.PendingKnowledgeRoleNames ?? Array.Empty<string>();
+        guestNames.AddRange(pendingNames.Where(name => !guestNames.Contains(name, StringComparer.OrdinalIgnoreCase)));
+
+        var proposal = BuildSceneOpenProposal(
+            guestNames, decision.Location, decision.SceneName, initial: true);
+        var confirmed = confirmSceneOpenAsync is not null &&
+            await confirmSceneOpenAsync(proposal, ct);
+        if (!confirmed)
+        {
+            await DeleteUnboundTemporaryRolesAsync(unboundTemporaryRoleIds);
+            return false;
+        }
+
+        if (pendingNames.Count > 0)
+        {
+            if (sceneDirector is null)
+                return false;
+            var materialized = await sceneDirector.MaterializeKnowledgeRolesAsync(mainRole, pendingNames, ct);
+            foreach (var role in materialized.Where(role => guests.All(guest => guest.RoleId != role.Id)))
+            {
+                guests.Add((role.Id, SceneParticipantSource.AiIntroduced));
+                if (role is { IsHiddenSceneRole: true, CreatedForSceneSessionId: null })
+                    unboundTemporaryRoleIds.Add(role.Id);
+            }
+            if (materialized.Count == 0 && guests.Count == 0 &&
+                !SceneDirectorService.IsLocationChange(decision.Location, parentConversation.SceneLocation))
+                return false;
+        }
+
+        Conversation scene;
+        try
+        {
+            scene = await sceneLifecycle.OpenAsync(new SceneOpenRequest(
+                parentConversation.Id,
+                mainRole.Id,
+                guests,
+                assistantMessage.Id,
+                decision.Location,
+                SceneName: decision.SceneName), ct);
+        }
+        catch
+        {
+            await DeleteUnboundTemporaryRolesAsync(unboundTemporaryRoleIds);
+            throw;
+        }
+
+        assistantMessage.NavigateToConversationId = scene.Id;
+        return true;
     }
 
     private async Task<MemoryReplyContext> PrepareMemoryContextBestEffortAsync(
@@ -832,6 +943,9 @@ public class ChatOrchestrator : IChatService
             case KnowledgeRetrievalStatus.Unavailable:
                 sb.Append("本轮知识检索不可用。若用户询问客观设定，必须以角色口吻说明暂时无法确认，不得退化为自由编造。\n");
                 break;
+            case KnowledgeRetrievalStatus.Indexing:
+                sb.Append("知识索引正在重建中，本轮不提供任何旧向量命中。若用户询问客观设定，必须以角色口吻说明资料仍在整理，不得猜测或把旧资料当作当前依据。\n");
+                break;
             default:
                 sb.Append("本轮未提供知识资料。除角色核心设定外，不得新增客观世界设定。\n");
                 break;
@@ -894,6 +1008,13 @@ public class ChatOrchestrator : IChatService
             "- 仅当可见回复中确实向用户提出需要回答的问题、邀请或选择时，在全文末尾追加 2—3 个内部标记：[[suggested-reply:简短方向]]；没有需要用户回应的问题时不要输出。\n" +
             "- 每个方向使用不超过 12 个汉字的模糊行动或态度，不写完整台词，不替用户确定内心、重大决定或不可逆结果；选项之间应有明显区别，并允许用户自行发挥。\n" +
             "- 例如可输出 [[suggested-reply:先去检查]][[suggested-reply:问清楚情况]][[suggested-reply:暂时观察]]。这些是不可见控制标记，不要在正文中解释、编号或复述。\n");
+
+        sb.Append(
+            "\n[剧情运行时事件——不可见控制标记]\n" +
+            "- 只有当本次可见回复实际让剧情时间向前跨越到新的明确节点，或通过已完成的早餐、午餐、晚餐、全天工作结束、夜幕降临、入睡过夜、次日醒来、长途抵达等标志性动作推进时间时，才在全文末尾追加 [[time-advance]]。只要正文实际写出了上述推进结果，就必须追加该标记；仅计划、建议、假设、回忆、否定或短暂休息不得输出。\n" +
+            "- 当你主动让叙事视角实际进入新地点，或让此前不在场的已有/知识角色真实出现并参与当前对话时，在全文末尾追加 [[scene-change]]。仅提到、回忆、计划以后见面、电话联系或假设不得输出。\n" +
+            "- 控制标记不会展示给用户；可见正文必须先清楚写出相应时间动作、地点变化或角色入场。不要为输出标记而强行转场。\n" +
+            "- 输出前做一次运行时自检：正文若已经发生时间推进、地点切换或新角色入场，必须补齐对应标记；没有实际发生则不要输出。\n");
 
         if (responseStyle == ChatResponseStyle.Concise)
         {
@@ -983,6 +1104,96 @@ public class ChatOrchestrator : IChatService
         };
     }
 
+    /// <summary>
+    /// Single confirmation gate for private-chat scene creation. A false result
+    /// never calls <see cref="ISceneLifecycleService.OpenAsync"/> and removes
+    /// unbound temporary roles created for the rejected proposal.
+    /// </summary>
+    internal async Task<Message?> TryOpenSceneAsync(
+        Conversation parentConversation,
+        Role mainRole,
+        string userText,
+        int sourceMessageId,
+        SceneDecision decision,
+        ISceneLifecycleService sceneLifecycle,
+        IGroupChatService groupChat,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync,
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync,
+        CancellationToken ct)
+    {
+        if (decision.Action != SceneAction.Open) return null;
+
+        var guests = new List<(int RoleId, SceneParticipantSource Source)>();
+        var guestNames = new List<string>();
+        var unboundTemporaryRoleIds = new List<int>();
+        foreach (var id in decision.EnteringRoleIds.Distinct())
+        {
+            var guest = await _roles.GetAsync(id, ct);
+            if (guest is null)
+            {
+                _logger.LogWarning("Scene director proposed missing role {RoleId}; skipping it.", id);
+                continue;
+            }
+
+            if (guest is { IsHiddenSceneRole: true, CreatedForSceneSessionId: null })
+                unboundTemporaryRoleIds.Add(guest.Id);
+            guestNames.Add(guest.Name);
+            guests.Add((guest.Id, userText.Contains(guest.Name, StringComparison.OrdinalIgnoreCase)
+                ? SceneParticipantSource.UserIntroduced
+                : SceneParticipantSource.AiIntroduced));
+        }
+
+        var proposal = BuildSceneOpenProposal(
+            guestNames, decision.Location, decision.SceneName, initial: true);
+        var confirmed = confirmSceneOpenAsync is not null &&
+            await confirmSceneOpenAsync(proposal, ct);
+        if (!confirmed)
+        {
+            await DeleteUnboundTemporaryRolesAsync(unboundTemporaryRoleIds);
+            _logger.LogInformation(
+                "User rejected automatic scene proposal source={Source}, enteringCount={EnteringCount}; staying in private chat.",
+                decision.DecisionSource,
+                decision.EnteringRoleIds.Count);
+            return null;
+        }
+
+        Conversation scene;
+        try
+        {
+            scene = await sceneLifecycle.OpenAsync(new SceneOpenRequest(
+                parentConversation.Id,
+                mainRole.Id,
+                guests,
+                sourceMessageId,
+                decision.Location,
+                SceneName: decision.SceneName), ct);
+        }
+        catch
+        {
+            await DeleteUnboundTemporaryRolesAsync(unboundTemporaryRoleIds);
+            throw;
+        }
+
+        var groupTurn = await groupChat.SendAsync(
+            scene.Id,
+            userText,
+            null,
+            ct,
+            decision.TargetRoleIds,
+            persistUserMessage: false,
+            confirmSceneOpenAsync: confirmSceneOpenAsync,
+            confirmTimeAdvanceAsync: confirmTimeAdvanceAsync);
+        var last = groupTurn.Messages.LastOrDefault() ?? new Message
+        {
+            ConversationId = scene.Id,
+            RoleId = mainRole.Id,
+            Author = MessageAuthor.Assistant,
+            Content = "（场景中的其他人已经加入对话。）"
+        };
+        last.NavigateToConversationId = scene.Id;
+        return last;
+    }
+
     internal static SceneOpenProposal BuildSceneOpenProposal(
         IReadOnlyList<string> roleNames,
         string location,
@@ -996,13 +1207,20 @@ public class ChatOrchestrator : IChatService
             ? string.Empty
             : $"场景：{sceneName}";
         var participantText = roleNames.Count == 0
-            ? "不引入新角色"
-            : $"参与者：{string.Join("、", roleNames)}";
+            ? "不引入新角色；将创建仅包含当前主角色的临时场景"
+            : $"进入角色：{string.Join("、", roleNames)}";
+        var groupText = initial
+            ? roleNames.Count > 0
+                ? "将创建临时群聊场景。"
+                : "将创建单主角色临时场景（非群聊）。"
+            : roleNames.Count > 0
+                ? "将把新角色加入当前临时群聊。"
+                : "将切换到新的单主角色临时场景。";
         var detail = string.Join("\n", new[] { sceneText, locationText, participantText }
             .Where(text => text.Length > 0));
         return new SceneOpenProposal(
-            initial ? "进入临时场景？" : "切换到新场景？",
-            $"检测到可能进入多人场景。\n{detail}\n\n是否进入？",
+            initial ? "创建临时场景？" : "切换到新场景？",
+            $"检测到剧情可能进入新场景。\n{detail}\n\n{groupText}\n是否继续？",
             roleNames,
             location,
             sceneName);
@@ -1014,7 +1232,9 @@ public class ChatOrchestrator : IChatService
         {
             try
             {
-                await _roles.DeleteAsync(roleId, CancellationToken.None);
+                var role = await _roles.GetAsync(roleId, CancellationToken.None);
+                if (role is { IsHiddenSceneRole: true, CreatedForSceneSessionId: null })
+                    await _roles.DeleteAsync(roleId, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -1068,11 +1288,13 @@ public class ChatOrchestrator : IChatService
         CancellationToken ct)
     {
         var scope = $"conv:{conversationId}:{roleId}";
-        var key = $"{NormalizeQueryKey(retrievalQuery)}|{string.Join(",", groupIds.OrderBy(g => g))}";
+        var profile = EmbeddingProfile.CreateFingerprint(settings);
+        var key = $"{profile}|{NormalizeQueryKey(retrievalQuery)}|{string.Join(",", groupIds.OrderBy(g => g))}";
         if (_knowledgeCache.TryGet(scope, key, out var cached)) return cached;
         var result = await _knowledge.RetrieveAsync(
             BuildKnowledgeRequest(settings, retrievalQuery, groupIds), ct);
-        _knowledgeCache.Set(scope, key, result);
+        if (result.Status != KnowledgeRetrievalStatus.Indexing)
+            _knowledgeCache.Set(scope, key, result);
         return result;
     }
 

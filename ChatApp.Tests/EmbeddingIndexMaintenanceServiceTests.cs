@@ -68,6 +68,39 @@ public class EmbeddingIndexMaintenanceServiceTests
         }
     }
 
+
+    [Fact]
+    public async Task ProgressChangedPublishesKnowledgeAndMemoryTotals()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var options = CreateOptions(path);
+            var settings = ConfiguredSettings();
+            await SeedAsync(options, EmbeddingProfile.CreateFingerprint(settings));
+
+            var service = new EmbeddingIndexMaintenanceService(
+                new TestDbContextFactory(options),
+                new FixedConfigurationService(settings),
+                new CountingEmbeddingService(),
+                new RecordingVectorStore(),
+                NullLogger<EmbeddingIndexMaintenanceService>.Instance);
+            var snapshots = new List<EmbeddingIndexProgress>();
+            service.ProgressChanged += (_, snapshot) => snapshots.Add(snapshot);
+
+            await service.RebuildPendingAsync();
+
+            Assert.NotEmpty(snapshots);
+            Assert.Contains(snapshots, item => item.KnowledgeTotal == 3 && item.KnowledgeCompleted);
+            Assert.Contains(snapshots, item => item.MemoryTotal == 1 && item.MemoryCompleted);
+            Assert.True(snapshots[^1].Completed);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
     [Fact]
     public async Task RebuildPendingAsyncWaitsUntilEmbeddingProviderIsConfigured()
     {
@@ -132,6 +165,103 @@ public class EmbeddingIndexMaintenanceServiceTests
 
             await using var db = new AppDbContext(options);
             Assert.True((await ReadStateAsync(db)).Completed);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
+    public async Task MarkPendingAsyncCannotBeOverwrittenByAnOlderRunningRebuild()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var options = CreateOptions(path);
+            var original = ConfiguredSettings();
+            await SeedAsync(options, EmbeddingProfile.CreateFingerprint(original));
+
+            var configuration = new MutableConfigurationService(original);
+            var embedding = new BlockingEmbeddingService();
+            var service = new EmbeddingIndexMaintenanceService(
+                new TestDbContextFactory(options),
+                configuration,
+                embedding,
+                new RecordingVectorStore(),
+                NullLogger<EmbeddingIndexMaintenanceService>.Instance);
+
+            var rebuild = service.RebuildPendingAsync();
+            await embedding.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var replacement = ConfiguredSettings();
+            replacement.EmbeddingModel = "replacement-embedding-model";
+            configuration.Settings = replacement;
+            var replacementProfile = EmbeddingProfile.CreateFingerprint(replacement);
+            var markPending = service.MarkPendingAsync(replacementProfile);
+
+            embedding.Release.TrySetResult();
+            await Task.WhenAll(rebuild, markPending);
+
+            var state = await service.GetStateAsync();
+            Assert.NotNull(state);
+            Assert.Equal(replacementProfile, state.Profile);
+            Assert.False(state.Completed);
+            Assert.Equal(0, state.KnowledgeCursor);
+            Assert.Equal(0, state.MemoryCursor);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
+    public async Task ProgressCountsRowsAtOrBeforeCursorInsteadOfTreatingPrimaryKeyAsCount()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var options = CreateOptions(path);
+            var settings = ConfiguredSettings();
+            await using (var db = new AppDbContext(options))
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.KnowledgeDocuments.Add(new KnowledgeDocument { Id = 1, Title = "稀疏知识", ChunkCount = 3 });
+                db.KnowledgeChunks.AddRange(
+                    new KnowledgeChunk { Id = 10, DocumentId = 1, Content = "一", ExternalId = "sparse-10" },
+                    new KnowledgeChunk { Id = 20, DocumentId = 1, Content = "二", ExternalId = "sparse-20" },
+                    new KnowledgeChunk { Id = 30, DocumentId = 1, Content = "三", ExternalId = "sparse-30" });
+                db.MemoryEntries.AddRange(
+                    new MemoryEntry { Id = 10, RoleId = 1, Content = "甲", ExternalId = "memory-10" },
+                    new MemoryEntry { Id = 30, RoleId = 1, Content = "乙", ExternalId = "memory-30" });
+                db.Settings.Add(new Setting
+                {
+                    Key = EmbeddingProfile.ReindexStateKey,
+                    Value = JsonSerializer.Serialize(new EmbeddingReindexState
+                    {
+                        Profile = EmbeddingProfile.CreateFingerprint(settings),
+                        KnowledgeCursor = 20,
+                        MemoryCursor = 10
+                    }, JsonOpts)
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var service = new EmbeddingIndexMaintenanceService(
+                new TestDbContextFactory(options),
+                new FixedConfigurationService(settings),
+                new CountingEmbeddingService(),
+                new RecordingVectorStore(),
+                NullLogger<EmbeddingIndexMaintenanceService>.Instance);
+
+            var progress = await service.GetProgressAsync();
+
+            Assert.NotNull(progress);
+            Assert.Equal(2, progress.KnowledgeDone);
+            Assert.Equal(3, progress.KnowledgeTotal);
+            Assert.Equal(1, progress.MemoryDone);
+            Assert.Equal(2, progress.MemoryTotal);
         }
         finally
         {
@@ -226,6 +356,18 @@ public class EmbeddingIndexMaintenanceServiceTests
         public Task<bool> IsConfiguredAsync(CancellationToken ct = default) => Task.FromResult(true);
     }
 
+    private sealed class MutableConfigurationService(AiSettings settings) : IConfigurationService
+    {
+        public AiSettings Settings { get; set; } = settings;
+        public Task<AiSettings> LoadAsync(CancellationToken ct = default) => Task.FromResult(Settings);
+        public Task SaveAsync(AiSettings value, CancellationToken ct = default)
+        {
+            Settings = value;
+            return Task.CompletedTask;
+        }
+        public Task<bool> IsConfiguredAsync(CancellationToken ct = default) => Task.FromResult(true);
+    }
+
     private sealed class CountingEmbeddingService : IEmbeddingService
     {
         public int BatchCalls { get; private set; }
@@ -264,6 +406,24 @@ public class EmbeddingIndexMaintenanceServiceTests
         }
     }
 
+    private sealed class BlockingEmbeddingService : IEmbeddingService
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<float[]> EmbedAsync(string text, CancellationToken ct = default) =>
+            Task.FromResult(new[] { 1f, 0f });
+
+        public async Task<IReadOnlyList<float[]>> EmbedBatchAsync(
+            IReadOnlyList<string> texts,
+            CancellationToken ct = default)
+        {
+            Started.TrySetResult();
+            await Release.Task.WaitAsync(ct);
+            return texts.Select(_ => new[] { 1f, 0f }).ToList();
+        }
+    }
+
     private sealed class RecordingVectorStore : IVectorStore
     {
         public List<List<VectorRecord>> Batches { get; } = new();
@@ -286,6 +446,7 @@ public class EmbeddingIndexMaintenanceServiceTests
             int topK,
             double minScore = 0,
             IReadOnlySet<string>? allowedIds = null,
+            string? requiredProfile = null,
             CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<VectorSearchHit>>(Array.Empty<VectorSearchHit>());
 

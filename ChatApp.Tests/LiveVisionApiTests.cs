@@ -12,10 +12,9 @@ namespace ChatApp.Tests;
 /// <summary>Opt-in vision and avatar-crop probe using read-only local API settings.</summary>
 public sealed class LiveVisionApiTests
 {
-    [Fact]
+    [LiveFact("CHATAPP_RUN_LIVE_VISION_TEST")]
     public async Task ConfiguredVisionProviderAcceptsImagesAndLocatesAvatarFace()
     {
-        if (Environment.GetEnvironmentVariable("CHATAPP_RUN_LIVE_VISION_TEST") != "1") return;
         var settingsPath = Environment.GetEnvironmentVariable("CHATAPP_LIVE_SETTINGS_DB");
         Assert.True(!string.IsNullOrWhiteSpace(settingsPath) && File.Exists(settingsPath), "未提供只读设置库路径。");
         var configuration = new ConfigurationService(new ReadOnlyFactory(settingsPath));

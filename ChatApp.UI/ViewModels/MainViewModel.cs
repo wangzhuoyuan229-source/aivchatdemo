@@ -94,29 +94,39 @@ public partial class MainViewModel : ViewModelBase, INavigation
     {
         var history = _services.GetRequiredService<IChatHistoryService>();
         var lifecycle = _services.GetRequiredService<ISceneLifecycleService>();
+        var storyRuntime = _services.GetRequiredService<IStoryRuntimeService>();
+
         var participantScene = await lifecycle.FindActiveForRoleAsync(role.Id);
-        if (participantScene is not null)
+        if (participantScene is not null && await Chat.LoadGroupAsync(participantScene.Id))
         {
-            await Chat.LoadGroupAsync(participantScene.Id);
             RightView = Chat;
             return;
         }
-        var story = await _services.GetRequiredService<IStoryRuntimeService>().GetOrCreateAsync();
+
+        var story = await storyRuntime.GetOrCreateAsync();
         if (story.ActiveSceneConversationId is int activeSceneId)
         {
-            await Chat.LoadGroupAsync(activeSceneId);
-            Chat.SetSceneLockNotice(role.Name);
-            RightView = Chat;
-            return;
+            var active = await history.GetConversationAsync(activeSceneId);
+            if (active is { Type: ConversationType.Group, Origin: ConversationOrigin.AutoScene } &&
+                await Chat.LoadGroupAsync(activeSceneId))
+            {
+                Chat.SetSceneLockNotice(role.Name);
+                RightView = Chat;
+                return;
+            }
+
+            // The global scene lock is dangling; repair it and continue opening the
+            // selected role instead of leaving the chat surface blank.
+            story = await storyRuntime.GetOrCreateAsync();
         }
+
         // 查找该角色最近一次会话（按 UpdatedAt 降序）
         var convs = await history.GetConversationsAsync(role.Id);
         if (convs.Count > 0)
         {
             var activeScene = await lifecycle.FindActiveForParentAsync(convs[0].Id);
-            if (activeScene is not null)
+            if (activeScene is not null && await Chat.LoadGroupAsync(activeScene.Id))
             {
-                await Chat.LoadGroupAsync(activeScene.Id);
                 RightView = Chat;
                 return;
             }
@@ -139,12 +149,17 @@ public partial class MainViewModel : ViewModelBase, INavigation
         var history = _services.GetRequiredService<IChatHistoryService>();
         var conv = await history.GetConversationAsync(conversationId);
         if (conv is null) return;
-        var story = await _services.GetRequiredService<IStoryRuntimeService>().GetForConversationAsync(conversationId);
+        var storyRuntime = _services.GetRequiredService<IStoryRuntimeService>();
+        var story = await storyRuntime.GetForConversationAsync(conversationId);
         if (story.ActiveSceneConversationId is int activeSceneId && activeSceneId != conversationId)
         {
-            await Chat.LoadGroupAsync(activeSceneId);
-            Chat.SetSceneLockNotice(conv.Title);
-            return;
+            var active = await history.GetConversationAsync(activeSceneId);
+            if (active is { Type: ConversationType.Group, Origin: ConversationOrigin.AutoScene } &&
+                await Chat.LoadGroupAsync(activeSceneId))
+            {
+                Chat.SetSceneLockNotice(conv.Title);
+                return;
+            }
         }
         if (conv.Type == ConversationType.Group)
             await Chat.LoadGroupAsync(conversationId);

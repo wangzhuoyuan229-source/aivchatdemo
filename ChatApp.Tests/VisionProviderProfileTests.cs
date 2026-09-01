@@ -29,11 +29,11 @@ public class VisionProviderProfileTests
     {
         var viewModel = new SettingsViewModel(new MemoryConfigurationService(), new MemoryUiSettingsService());
         await viewModel.LoadAsync();
-        viewModel.VisionApiKey = "keep-this-key";
+        viewModel.VisionApiKeyDisplay = "keep-this-key";
 
         viewModel.VisionProviderPresetName = "智谱开放平台";
 
-        Assert.Equal("keep-this-key", viewModel.VisionApiKey);
+        Assert.Equal("keep-this-key", viewModel.VisionApiKeyDisplay);
         Assert.Equal("https://open.bigmodel.cn/api/paas/v4", viewModel.VisionApiBaseUrl);
         Assert.Equal("glm-4.6v-flash", viewModel.VisionModel);
     }

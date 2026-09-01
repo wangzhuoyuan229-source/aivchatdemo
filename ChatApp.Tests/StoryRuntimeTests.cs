@@ -57,6 +57,130 @@ public sealed class StoryRuntimeTests
         finally { Delete(path); }
     }
 
+    [Theory]
+    [InlineData("午饭端上桌，两人开始用餐", 0, NarrativePeriod.AM, null, 0, NarrativePeriod.PM, 720)]
+    [InlineData("晚餐结束，她收起餐具", 0, NarrativePeriod.AM, null, 0, NarrativePeriod.PM, 1110)]
+    [InlineData("她合上最后一份文件，今天的工作告一段落", 0, NarrativePeriod.AM, 540, 0, NarrativePeriod.PM, 1080)]
+    [InlineData("窗外暮色四合，走廊里华灯初上", 0, NarrativePeriod.AM, 540, 0, NarrativePeriod.PM, 1110)]
+    [InlineData("漫长车程结束，他们终于抵达目的地", 1, NarrativePeriod.AM, 540, 1, NarrativePeriod.PM, 900)]
+    [InlineData("她熄灯睡下，直到天亮", 2, NarrativePeriod.PM, 1320, 3, NarrativePeriod.AM, 480)]
+    [InlineData("一路颠簸数小时后终于抵达医疗部", 1, NarrativePeriod.AM, 540, 1, NarrativePeriod.PM, 900)]
+    public void LandmarkActionsAdvanceNarrativeTime(
+        string text,
+        int currentDay,
+        NarrativePeriod currentPeriod,
+        int? currentMinute,
+        int expectedDay,
+        NarrativePeriod expectedPeriod,
+        int expectedMinute)
+    {
+        var inferred = StoryRuntimeService.InferTime(text, currentDay, currentPeriod, currentMinute);
+
+        Assert.NotNull(inferred);
+        Assert.Equal(expectedDay, inferred.Value.DayIndex);
+        Assert.Equal(expectedPeriod, inferred.Value.Period);
+        Assert.Equal(expectedMinute, inferred.Value.MinuteOfDay);
+    }
+
+    [Theory]
+    [InlineData("她打算晚点吃午饭")]
+    [InlineData("回想起昨天吃完晚饭的情景")]
+    [InlineData("还没吃午饭，先喝点水")]
+    [InlineData("夜幕尚未降临，工作还没结束")]
+    [InlineData("她想起曾经暮色四合时的那次会面")]
+    [InlineData("两人吃了些零食，休息一下")]
+    [InlineData("如果今晚睡下，也许会做梦")]
+    public void NonCurrentOrMinorActionsDoNotAdvanceNarrativeTime(string text)
+    {
+        Assert.Null(StoryRuntimeService.InferTime(text, 0, NarrativePeriod.AM, 9 * 60));
+    }
+
+    [Fact]
+    public async Task PreviewTimeCueDoesNotMutateClockUntilCallerConfirmsAndApplies()
+    {
+        var path = NewPath();
+        try
+        {
+            var factory = new Factory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Roles.Add(new Role { Id = 1, Name = "凯尔希" });
+                await db.SaveChangesAsync();
+            }
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var conversation = await history.CreateConversationAsync(1, "时间确认测试");
+            var runtime = new StoryRuntimeService(factory);
+            var turn = await runtime.StartTurnAsync(conversation.Id);
+
+            var proposal = await runtime.PreviewTimeCueAsync(
+                turn.Id,
+                "她合上最后一份文件，今天的工作告一段落。",
+                NarrativeTimeAdvanceSource.Assistant);
+
+            Assert.NotNull(proposal);
+            Assert.Equal(NarrativeTimeAdvanceSource.Assistant, proposal.Source);
+            Assert.Equal(NarrativePeriod.AM, proposal.FromPeriod);
+            Assert.Equal(NarrativePeriod.PM, proposal.ToPeriod);
+            Assert.Equal(18 * 60, proposal.ToMinuteOfDay);
+            var unchanged = await runtime.GetForConversationAsync(conversation.Id);
+            Assert.Equal(NarrativePeriod.AM, unchanged.Period);
+            await using var beforeConfirmation = await factory.CreateDbContextAsync();
+            Assert.Empty(await beforeConfirmation.NarrativeTimelineEvents.ToListAsync());
+
+            var applied = await runtime.ApplyAssistantTimeCueAsync(
+                turn.Id,
+                0,
+                "她合上最后一份文件，今天的工作告一段落。");
+
+            Assert.Equal(NarrativePeriod.PM, applied.Period);
+            Assert.Equal(18 * 60, applied.MinuteOfDay);
+        }
+        finally { Delete(path); }
+    }
+
+    [Fact]
+    public async Task AssistantTimeCueUsesAssistantMessageAsEventSourceAndUpdatesItsSnapshot()
+    {
+        var path = NewPath();
+        try
+        {
+            var factory = new Factory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Roles.Add(new Role { Id = 1, Name = "凯尔希" });
+                await db.SaveChangesAsync();
+            }
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var conversation = await history.CreateConversationAsync(1, "AI自主时间推进");
+            var runtime = new StoryRuntimeService(factory);
+            var turn = await runtime.StartTurnAsync(conversation.Id);
+            var assistant = await history.AddMessageAsync(new Message
+            {
+                ConversationId = conversation.Id,
+                RoleId = 1,
+                Author = MessageAuthor.Assistant,
+                Content = "晚餐结束，她收起餐具。",
+                DialogueTurnId = turn.Id
+            });
+
+            var snapshot = await runtime.ApplyAssistantTimeCueAsync(
+                turn.Id, assistant.Id, assistant.Content);
+
+            Assert.Equal(NarrativePeriod.PM, snapshot.Period);
+            Assert.Equal(18 * 60 + 30, snapshot.MinuteOfDay);
+            await using var verify = await factory.CreateDbContextAsync();
+            var timelineEvent = await verify.NarrativeTimelineEvents.SingleAsync();
+            Assert.Equal(assistant.Id, timelineEvent.SourceMessageId);
+            Assert.Contains("AI角色", timelineEvent.Reason);
+            var persisted = await verify.Messages.SingleAsync(message => message.Id == assistant.Id);
+            Assert.Equal(NarrativePeriod.PM, persisted.NarrativePeriod);
+            Assert.Equal(18 * 60 + 30, persisted.NarrativeMinuteOfDay);
+        }
+        finally { Delete(path); }
+    }
+
     [Fact]
     public async Task SceneTitleTracksNarrativeTimeAndPresentParticipants()
     {
@@ -178,6 +302,58 @@ public sealed class StoryRuntimeTests
             Assert.Single(visible.LongTermMemories);
             var hidden = await memory.PrepareForReplyAsync(conversation.Id, 2, "检查结果");
             Assert.Empty(hidden.LongTermMemories);
+        }
+        finally { Delete(path); }
+    }
+
+    [Fact]
+    public async Task ConcurrentMemoryPreparationCreatesOneCheckpointAndOneThreeTurnMemory()
+    {
+        var path = NewPath();
+        try
+        {
+            var factory = new Factory(path);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Roles.Add(new Role { Id = 1, Name = "凯尔希" });
+                await db.SaveChangesAsync();
+            }
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var conversation = await history.CreateConversationAsync(1, "并发记忆测试");
+            var runtime = new StoryRuntimeService(factory);
+            var memory = CreateMemory(factory, history, path);
+
+            for (var index = 0; index < 3; index++)
+            {
+                var turn = await runtime.StartTurnAsync(conversation.Id);
+                await history.AddMessageAsync(new Message
+                {
+                    ConversationId = conversation.Id,
+                    RoleId = 1,
+                    Author = MessageAuthor.User,
+                    Content = $"并发测试输入 {index}",
+                    DialogueTurnId = turn.Id
+                });
+                await history.AddMessageAsync(new Message
+                {
+                    ConversationId = conversation.Id,
+                    RoleId = 1,
+                    Author = MessageAuthor.Assistant,
+                    Content = $"并发测试回复 {index}",
+                    DialogueTurnId = turn.Id,
+                    SpeakerNameSnapshot = "凯尔希"
+                });
+                await runtime.CompleteTurnAsync(turn.Id);
+            }
+
+            await Task.WhenAll(Enumerable.Range(0, 20)
+                .Select(_ => memory.ProcessConversationAsync(conversation.Id)));
+
+            await using var verify = await factory.CreateDbContextAsync();
+            Assert.Single(await verify.MemoryCheckpoints.ToListAsync());
+            Assert.Single(await verify.MemoryEntries.ToListAsync());
+            Assert.Single(await verify.MemoryEntryParticipants.ToListAsync());
         }
         finally { Delete(path); }
     }
@@ -312,6 +488,111 @@ public sealed class StoryRuntimeTests
             await using var verify = await factory.CreateDbContextAsync();
             Assert.Single(await verify.StorySessions.ToListAsync());
             Assert.NotNull((await verify.Conversations.SingleAsync()).StorySessionId);
+        }
+        finally { Delete(path); }
+    }
+
+
+    [Fact]
+    public async Task DanglingActiveSceneReferenceIsRepairedBeforeStartTurnLockCheck()
+    {
+        var path = NewPath();
+        try
+        {
+            var factory = new Factory(path);
+            int roleId;
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                var role = new Role { Name = "凯尔希" };
+                db.Roles.Add(role);
+                await db.SaveChangesAsync();
+                roleId = role.Id;
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var conversation = await history.CreateConversationAsync(roleId, "凯尔希私聊");
+            var runtime = new StoryRuntimeService(factory);
+            await runtime.GetForConversationAsync(conversation.Id);
+
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                var story = await db.StorySessions.SingleAsync();
+                story.ActiveSceneConversationId = 999999;
+                story.ActiveSceneSessionId = 999999;
+                await db.SaveChangesAsync();
+            }
+
+            var repaired = await runtime.GetOrCreateAsync();
+            Assert.Null(repaired.ActiveSceneConversationId);
+            Assert.Null(repaired.ActiveSceneSessionId);
+
+            var turn = await runtime.StartTurnAsync(conversation.Id);
+            Assert.Equal(conversation.Id, turn.ConversationId);
+        }
+        finally { Delete(path); }
+    }
+
+    [Fact]
+    public async Task SceneLockIntegrityMigrationRepairsDanglingLockAndClosesOrphanSessionIdempotently()
+    {
+        var path = NewPath();
+        try
+        {
+            var factory = new Factory(path);
+            int mainRoleId;
+            int guestRoleId;
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                var mainRole = new Role { Name = "凯尔希" };
+                var guestRole = new Role { Name = "阿米娅" };
+                db.Roles.AddRange(mainRole, guestRole);
+                await db.SaveChangesAsync();
+                mainRoleId = mainRole.Id;
+                guestRoleId = guestRole.Id;
+            }
+
+            var history = new ChatHistoryService(factory, NullLogger<ChatHistoryService>.Instance);
+            var lifecycle = new SceneLifecycleService(factory);
+            var parent = await history.CreateConversationAsync(mainRoleId, "凯尔希私聊");
+            var scene = await lifecycle.OpenAsync(new SceneOpenRequest(
+                parent.Id,
+                mainRoleId,
+                [(guestRoleId, SceneParticipantSource.UserIntroduced)],
+                0,
+                "会议室",
+                SceneName: "作战会议"));
+            var sceneSessionId = scene.SceneSessionId!.Value;
+
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                db.Conversations.RemoveRange(db.Conversations);
+                await db.SaveChangesAsync();
+                await InfrastructureModule.MigrateSceneLockIntegrityAsync(db, CancellationToken.None);
+            }
+
+            await using (var verify = await factory.CreateDbContextAsync())
+            {
+                var story = await verify.StorySessions.SingleAsync();
+                Assert.Null(story.ActiveSceneConversationId);
+                Assert.Null(story.ActiveSceneSessionId);
+                var session = await verify.SceneSessions.SingleAsync();
+                Assert.Equal(SceneSessionStatus.Closed, session.Status);
+                Assert.Null(session.TransientConversationId);
+                Assert.Equal("integrity-repair", session.ClosureReason);
+            }
+
+            await using (var db = await factory.CreateDbContextAsync())
+                await InfrastructureModule.MigrateSceneLockIntegrityAsync(db, CancellationToken.None);
+
+            await using (var verifyAgain = await factory.CreateDbContextAsync())
+            {
+                var story = await verifyAgain.StorySessions.SingleAsync();
+                Assert.Null(story.ActiveSceneConversationId);
+                var session = await verifyAgain.SceneSessions.SingleAsync();
+                Assert.Equal(SceneSessionStatus.Closed, session.Status);
+            }
         }
         finally { Delete(path); }
     }

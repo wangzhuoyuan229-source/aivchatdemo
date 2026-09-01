@@ -3,6 +3,7 @@ using ChatApp.Core.Models;
 using ChatApp.Core.Settings;
 using ChatApp.Infrastructure;
 using ChatApp.Infrastructure.Data;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
 
 namespace ChatApp.Tests;
@@ -192,6 +193,115 @@ public class ModelProfileMigrationTests
             DeleteDatabase(path);
         }
     }
+
+    [Fact]
+    public async Task FullInitializeMigratesLegacyLibraryWithoutLosingBindings()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var options = CreateOptions(path);
+            await using (var db = new AppDbContext(options))
+            {
+                await db.Database.EnsureCreatedAsync();
+                await db.Database.ExecuteSqlRawAsync(
+                    """
+                    CREATE TABLE IF NOT EXISTS "Vectors" (
+                        "Id" TEXT NOT NULL CONSTRAINT "PK_Vectors" PRIMARY KEY,
+                        "Scope" TEXT NOT NULL,
+                        "Content" TEXT NOT NULL,
+                        "Embedding" BLOB NOT NULL,
+                        "Metadata" TEXT NOT NULL DEFAULT ''
+                    );
+                    INSERT INTO "Vectors" ("Id", "Scope", "Content", "Embedding", "Metadata")
+                    VALUES ('doc1_chunk0', 'knowledge', '旧知识', zeroblob(8), '');
+                    """);
+                var role = new Role
+                {
+                    Id = 1,
+                    Name = "旧角色",
+                    PromptTemplateVersion = 0
+                };
+                var group = new KnowledgeGroup { Id = 1, Name = "旧分组" };
+                db.Roles.Add(role);
+                db.KnowledgeGroups.Add(group);
+                db.RoleKnowledgeGroups.Add(new RoleKnowledgeGroup { RoleId = 1, KnowledgeGroupId = 1 });
+                db.Conversations.Add(new Conversation
+                {
+                    Id = 1,
+                    Type = ConversationType.Private,
+                    RoleId = 1,
+                    Title = "旧私聊"
+                });
+                db.Messages.Add(new Message
+                {
+                    Id = 1,
+                    ConversationId = 1,
+                    RoleId = 1,
+                    Author = MessageAuthor.User,
+                    Content = "旧消息"
+                });
+                db.MemoryEntries.Add(new MemoryEntry
+                {
+                    Id = 1,
+                    RoleId = 1,
+                    Content = "旧记忆",
+                    ExternalId = "mem:1",
+                    IndexStatus = MemoryIndexStatus.Indexed
+                });
+                var legacy = new AiSettings
+                {
+                    UseUnifiedApi = true,
+                    ApiBaseUrl = "https://api.siliconflow.cn/v1",
+                    ApiKey = "test-key",
+                    ChatModel = AiSettings.DefaultChatModel,
+                    EmbeddingModel = AiSettings.LegacySiliconFlowEmbeddingModel,
+                    VisionProviderPreset = VisionProviderPreset.SiliconFlow,
+                    VisionProtocol = MultimodalApiProtocol.ChatCompletions,
+                    VisionApiBaseUrl = "https://api.siliconflow.cn/v1",
+                    VisionModel = AiSettings.LegacySiliconFlowVisionModel
+                };
+                var json = JsonSerializer.Serialize(legacy, JsonOpts);
+                json = json.Replace("\"modelProfileVersion\":2", "\"modelProfileVersion\":1");
+                db.Settings.Add(new Setting { Key = "ai", Value = json });
+                await db.SaveChangesAsync();
+            }
+
+            var services = new ServiceCollection()
+                .AddDbContextFactory<AppDbContext>(builder => builder.UseSqlite($"Data Source={path};Pooling=False"))
+                .BuildServiceProvider();
+            await InfrastructureModule.InitializeAsync(services);
+
+            await using (var db = new AppDbContext(options))
+            {
+                var savedRow = await db.Settings.FirstAsync(item => item.Key == "ai");
+                var saved = JsonSerializer.Deserialize<AiSettings>(savedRow.Value, JsonOpts)!;
+                Assert.Equal(AiSettings.DefaultEmbeddingModel, saved.EmbeddingModel);
+                Assert.Equal(0, Assert.Single(await db.Database
+                    .SqlQueryRaw<int>("SELECT COUNT(*) FROM Vectors")
+                    .ToListAsync()));
+
+                var stateRow = await db.Settings.SingleAsync(
+                    item => item.Key == EmbeddingProfile.ReindexStateKey);
+                var state = JsonSerializer.Deserialize<EmbeddingReindexState>(
+                    stateRow.Value, JsonOpts)!;
+                Assert.False(state.Completed);
+                Assert.Equal(EmbeddingProfile.CreateFingerprint(saved), state.Profile);
+
+                var memory = await db.MemoryEntries.SingleAsync();
+                Assert.Equal(MemoryIndexStatus.Pending, memory.IndexStatus);
+                Assert.True(await db.RoleKnowledgeGroups.AnyAsync(
+                    item => item.RoleId == 1 && item.KnowledgeGroupId == 1));
+                Assert.Equal("旧私聊", (await db.Conversations.SingleAsync()).Title);
+                Assert.Equal("旧消息", (await db.Messages.SingleAsync()).Content);
+            }
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
 
     [Fact]
     public async Task MissingOrCurrentProfileRowsAreNoOps()

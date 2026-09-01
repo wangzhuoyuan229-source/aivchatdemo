@@ -5,7 +5,8 @@ public enum KnowledgeRetrievalStatus
     Disabled = 0,
     Found = 1,
     NoRelevantMatch = 2,
-    Unavailable = 3
+    Unavailable = 3,
+    Indexing = 4
 }
 
 /// <summary>Inputs for a role-scoped knowledge lookup.</summary>
@@ -99,6 +100,12 @@ public sealed class KnowledgeRetrievalResult
     {
         Status = KnowledgeRetrievalStatus.Unavailable,
         Detail = detail
+    };
+
+    public static KnowledgeRetrievalResult Indexing(string? detail = null) => new()
+    {
+        Status = KnowledgeRetrievalStatus.Indexing,
+        Detail = detail ?? "知识索引重建中"
     };
 }
 

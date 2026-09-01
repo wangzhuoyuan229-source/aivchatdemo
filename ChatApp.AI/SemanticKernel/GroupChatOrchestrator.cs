@@ -56,6 +56,12 @@ public class GroupChatOrchestrator : IGroupChatService
         _storyRuntime = storyRuntime;
     }
 
+    /// <summary>
+    /// Sends a group-chat turn. Automatic scene transitions call
+    /// <paramref name="confirmSceneOpenAsync"/> before
+    /// <see cref="ISceneLifecycleService.TransitionAsync"/>; UI callers must pass a
+    /// user-facing confirmation dialog. A null callback rejects the proposal.
+    /// </summary>
     public async Task<GroupChatTurnResult> SendAsync(
         int conversationId,
         string userText,
@@ -63,7 +69,8 @@ public class GroupChatOrchestrator : IGroupChatService
         CancellationToken ct = default,
         IReadOnlyList<int>? mentionedRoleIds = null,
         bool persistUserMessage = true,
-        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null)
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null,
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null)
     {
         if (string.IsNullOrWhiteSpace(userText))
             throw new ArgumentException("消息不能为空。", nameof(userText));
@@ -83,6 +90,7 @@ public class GroupChatOrchestrator : IGroupChatService
         DialogueTurn? dialogueTurn = null;
         StoryRuntimeSnapshot? storySnapshot = null;
         int? transitionedConversationId = null;
+        string? assistantSceneCue = null;
         try
         {
             SceneDecision? sceneDecision = null;
@@ -95,40 +103,29 @@ public class GroupChatOrchestrator : IGroupChatService
                     userText,
                     conv.SceneLocation,
                     out var transitionLocation);
-                var shouldCreateNewScene = sceneDecision.EnteringRoleIds.Count > 0 || hasLocationTransition;
+                var modelLocationOpen = sceneDecision.Action == SceneAction.Open &&
+                    SceneDirectorService.IsLocationChange(sceneDecision.Location, conv.SceneLocation);
+                var shouldCreateNewScene = sceneDecision.EnteringRoleIds.Count > 0 ||
+                    hasLocationTransition || modelLocationOpen;
                 if (shouldCreateNewScene)
                 {
-                    var enteringGuests = new List<(int RoleId, SceneParticipantSource Source)>();
-                    var enteringNames = new List<string>();
-                    foreach (var roleId in sceneDecision.EnteringRoleIds)
+                    var transitioned = await TryTransitionSceneAsync(
+                        conv,
+                        userText,
+                        sceneDecision,
+                        hasLocationTransition,
+                        transitionLocation,
+                        confirmSceneOpenAsync,
+                        ct);
+                    if (transitioned is not null)
                     {
-                        var enteringRole = await _roles.GetAsync(roleId, ct);
-                        var source = enteringRole is not null &&
-                                     userText.Contains(enteringRole.Name, StringComparison.OrdinalIgnoreCase)
-                            ? SceneParticipantSource.UserIntroduced
-                            : SceneParticipantSource.AiIntroduced;
-                        if (enteringRole is not null)
-                            enteringNames.Add(enteringRole.Name);
-                        enteringGuests.Add((roleId, source));
+                        conversationId = transitioned.Value.Conversation.Id;
+                        transitionedConversationId = transitioned.Value.Conversation.Id;
+                        conv = transitioned.Value.Conversation;
+                        sceneDecision = transitioned.Value.Decision;
                     }
-
-                    var nextLocation = hasLocationTransition
-                        ? transitionLocation
-                        : string.IsNullOrWhiteSpace(sceneDecision.Location)
-                            ? conv.SceneLocation
-                            : sceneDecision.Location;
-                    var nextSceneName = hasLocationTransition
-                        ? SceneDirectorService.InferSceneName(userText, nextLocation)
-                        : string.IsNullOrWhiteSpace(sceneDecision.SceneName)
-                            ? conv.SceneName
-                            : sceneDecision.SceneName;
-                    var proposal = ChatOrchestrator.BuildSceneOpenProposal(
-                        enteringNames, nextLocation, nextSceneName, initial: false);
-                    var confirmed = confirmSceneOpenAsync is null ||
-                        await confirmSceneOpenAsync(proposal, ct);
-                    if (!confirmed)
+                    else
                     {
-                        await DeleteUnboundTemporaryRolesAsync(sceneDecision.EnteringRoleIds);
                         sceneDecision = sceneDecision with
                         {
                             Action = SceneAction.Continue,
@@ -137,34 +134,6 @@ public class GroupChatOrchestrator : IGroupChatService
                             TargetRoleIds = Array.Empty<int>(),
                             Location = conv.SceneLocation,
                             SceneName = conv.SceneName
-                        };
-                    }
-                    else
-                    {
-                        var leavingRoleIds = hasLocationTransition
-                            ? sceneDecision.LeavingRoleIds.Except(sceneDecision.TargetRoleIds).ToList()
-                            : sceneDecision.LeavingRoleIds;
-                        var transitioned = await _sceneLifecycle.TransitionAsync(new SceneTransitionRequest(
-                            conversationId,
-                            enteringGuests,
-                            leavingRoleIds,
-                            nextLocation,
-                            nextSceneName,
-                            sceneDecision.EnteringRoleIds.Count > 0 && hasLocationTransition
-                                ? "新角色加入并转换地点"
-                                : hasLocationTransition
-                                    ? "对话转换到新地点"
-                                    : "新角色加入当前剧情"), ct);
-                        conversationId = transitioned.Id;
-                        transitionedConversationId = transitioned.Id;
-                        conv = transitioned;
-                        sceneDecision = sceneDecision with
-                        {
-                            Action = SceneAction.Continue,
-                            EnteringRoleIds = Array.Empty<int>(),
-                            LeavingRoleIds = Array.Empty<int>(),
-                            Location = nextLocation,
-                            SceneName = nextSceneName
                         };
                     }
                 }
@@ -218,7 +187,15 @@ public class GroupChatOrchestrator : IGroupChatService
                     await _storyRuntime.AttachUserMessageAsync(dialogueTurn.Id, userMessage.Id, ct);
             }
             if (_storyRuntime is not null && dialogueTurn is not null)
-                storySnapshot = await _storyRuntime.ApplyTimeCueAsync(dialogueTurn.Id, userText, ct);
+            {
+                var timeProposal = await _storyRuntime.PreviewTimeCueAsync(
+                    dialogueTurn.Id, userText, NarrativeTimeAdvanceSource.User, ct);
+                if (timeProposal is not null && confirmTimeAdvanceAsync is not null &&
+                    await confirmTimeAdvanceAsync(timeProposal, ct))
+                {
+                    storySnapshot = await _storyRuntime.ApplyTimeCueAsync(dialogueTurn.Id, userText, ct);
+                }
+            }
             conv = await _history.GetConversationAsync(conversationId, ct) ?? conv;
 
         var members = await _history.GetMembersAsync(conversationId, ct);
@@ -377,7 +354,7 @@ public class GroupChatOrchestrator : IGroupChatService
             if (string.IsNullOrWhiteSpace(reply))
                 reply = $"（{role.Name} 沉默了一会儿，没有说话。）";
             var suggestedReplies = await SuggestedReplyPostProcessor.EnsureAsync(
-                reply, selection.SuggestedReplies, settings, ct);
+                reply, selection.SuggestedReplies, settings, ct, _logger);
 
             var attachments = await _knowledge.CreateMessageAttachmentSnapshotsAsync(selection.DocumentIds, ct);
 
@@ -407,6 +384,21 @@ public class GroupChatOrchestrator : IGroupChatService
                 Attachments = attachments.ToList()
             }, ct);
 
+            if (_storyRuntime is not null && dialogueTurn is not null)
+            {
+                var timeProposal = await _storyRuntime.PreviewTimeCueAsync(
+                    dialogueTurn.Id, reply, NarrativeTimeAdvanceSource.Assistant, ct);
+                if (timeProposal is not null && confirmTimeAdvanceAsync is not null &&
+                    await confirmTimeAdvanceAsync(timeProposal, ct))
+                {
+                    storySnapshot = await _storyRuntime.ApplyAssistantTimeCueAsync(
+                        dialogueTurn.Id, msg.Id, reply, ct);
+                }
+            }
+            if (selection.SceneChangeRequested ||
+                SceneDirectorService.ShouldAnalyzeAssistantSceneCue(reply, conv.SceneLocation))
+                assistantSceneCue = reply;
+
             progress?.Report(new SpeakerFinished(role.Id, msg));
             results.Add(msg);
 
@@ -416,6 +408,38 @@ public class GroupChatOrchestrator : IGroupChatService
         telemetry.SpeakerCount = speakerIds.Count;
         if (streamEverStarted)
             telemetry.StreamTotalMs = ChatTurnTelemetry.ElapsedMs(streamStarted);
+
+        if (!string.IsNullOrWhiteSpace(assistantSceneCue) &&
+            conv.Origin == ConversationOrigin.AutoScene &&
+            confirmSceneOpenAsync is not null)
+        {
+            var assistantDecision = await _sceneDirector.AnalyzeSceneAsync(conv, assistantSceneCue, ct);
+            var hasAssistantLocationTransition = SceneDirectorService.TryInferLocationTransition(
+                assistantSceneCue,
+                conv.SceneLocation,
+                out var assistantTransitionLocation);
+            var shouldTransition = assistantDecision.EnteringRoleIds.Count > 0 ||
+                hasAssistantLocationTransition ||
+                assistantDecision.Action == SceneAction.Open &&
+                SceneDirectorService.IsLocationChange(assistantDecision.Location, conv.SceneLocation);
+            if (shouldTransition)
+            {
+                var transitioned = await TryTransitionSceneAsync(
+                    conv,
+                    assistantSceneCue,
+                    assistantDecision,
+                    hasAssistantLocationTransition,
+                    assistantTransitionLocation,
+                    confirmSceneOpenAsync,
+                    ct,
+                    sourceIsAssistant: true);
+                if (transitioned is not null)
+                {
+                    transitionedConversationId = transitioned.Value.Conversation.Id;
+                    conv = transitioned.Value.Conversation;
+                }
+            }
+        }
 
         if (_storyRuntime is not null && dialogueTurn is not null)
             await _storyRuntime.CompleteTurnAsync(dialogueTurn.Id, ct);
@@ -508,13 +532,15 @@ public class GroupChatOrchestrator : IGroupChatService
                 " ",
                 retrievalQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
                 .ToLowerInvariant();
-            var key = $"{normalizedQuery}|{string.Join(",", groupIds.OrderBy(g => g))}";
+            var profile = EmbeddingProfile.CreateFingerprint(settings);
+            var key = $"{profile}|{normalizedQuery}|{string.Join(",", groupIds.OrderBy(g => g))}";
             if (_knowledgeCache.TryGet(scope, key, out var cached))
                 return cached;
 
             var result = await _knowledge.RetrieveAsync(
                 ChatOrchestrator.BuildKnowledgeRequest(settings, retrievalQuery, groupIds), ct);
-            _knowledgeCache.Set(scope, key, result);
+            if (result.Status != KnowledgeRetrievalStatus.Indexing)
+                _knowledgeCache.Set(scope, key, result);
             return result;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -581,6 +607,88 @@ public class GroupChatOrchestrator : IGroupChatService
     /// call is skipped only when the active scene director already produced explicit
     /// target roles; manual Hybrid and target-less auto scenes keep the model path.
     /// </summary>
+    /// <summary>
+    /// Single confirmation gate for active-scene transitions. A false result never
+    /// calls <see cref="ISceneLifecycleService.TransitionAsync"/> and removes
+    /// unbound temporary roles created for the rejected proposal.
+    /// </summary>
+    internal async Task<(Conversation Conversation, SceneDecision Decision)?> TryTransitionSceneAsync(
+        Conversation currentConversation,
+        string userText,
+        SceneDecision sceneDecision,
+        bool hasLocationTransition,
+        string transitionLocation,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync,
+        CancellationToken ct,
+        bool sourceIsAssistant = false)
+    {
+        var enteringGuests = new List<(int RoleId, SceneParticipantSource Source)>();
+        var enteringNames = new List<string>();
+        foreach (var roleId in sceneDecision.EnteringRoleIds.Distinct())
+        {
+            var enteringRole = await _roles.GetAsync(roleId, ct);
+            if (enteringRole is null)
+            {
+                _logger.LogWarning("Scene director proposed missing role {RoleId}; skipping it.", roleId);
+                continue;
+            }
+
+            enteringNames.Add(enteringRole.Name);
+            enteringGuests.Add((enteringRole.Id, !sourceIsAssistant &&
+                userText.Contains(enteringRole.Name, StringComparison.OrdinalIgnoreCase)
+                ? SceneParticipantSource.UserIntroduced
+                : SceneParticipantSource.AiIntroduced));
+        }
+
+        var nextLocation = hasLocationTransition
+            ? transitionLocation
+            : string.IsNullOrWhiteSpace(sceneDecision.Location)
+                ? currentConversation.SceneLocation
+                : sceneDecision.Location;
+        var nextSceneName = hasLocationTransition
+            ? SceneDirectorService.InferSceneName(userText, nextLocation)
+            : string.IsNullOrWhiteSpace(sceneDecision.SceneName)
+                ? currentConversation.SceneName
+                : sceneDecision.SceneName;
+        var proposal = ChatOrchestrator.BuildSceneOpenProposal(
+            enteringNames, nextLocation, nextSceneName, initial: false);
+        var confirmed = confirmSceneOpenAsync is not null &&
+            await confirmSceneOpenAsync(proposal, ct);
+        if (!confirmed)
+        {
+            await DeleteUnboundTemporaryRolesAsync(sceneDecision.EnteringRoleIds);
+            _logger.LogInformation(
+                "User rejected automatic scene transition source={Source}, enteringCount={EnteringCount}; staying in the current scene.",
+                sceneDecision.DecisionSource,
+                sceneDecision.EnteringRoleIds.Count);
+            return null;
+        }
+
+        var leavingRoleIds = hasLocationTransition
+            ? sceneDecision.LeavingRoleIds.Except(sceneDecision.TargetRoleIds).ToList()
+            : sceneDecision.LeavingRoleIds;
+        var transitioned = await _sceneLifecycle.TransitionAsync(new SceneTransitionRequest(
+            currentConversation.Id,
+            enteringGuests,
+            leavingRoleIds,
+            nextLocation,
+            nextSceneName,
+            sceneDecision.EnteringRoleIds.Count > 0 && hasLocationTransition
+                ? "新角色加入并转换地点"
+                : hasLocationTransition
+                    ? "对话转换到新地点"
+                    : "新角色加入当前剧情"), ct);
+        var normalized = sceneDecision with
+        {
+            Action = SceneAction.Continue,
+            EnteringRoleIds = Array.Empty<int>(),
+            LeavingRoleIds = Array.Empty<int>(),
+            Location = nextLocation,
+            SceneName = nextSceneName
+        };
+        return (transitioned, normalized);
+    }
+
     private async Task DeleteUnboundTemporaryRolesAsync(IReadOnlyList<int> roleIds)
     {
         foreach (var roleId in roleIds)

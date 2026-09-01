@@ -34,6 +34,8 @@ public sealed class EmbeddingIndexMaintenanceService : IEmbeddingIndexMaintenanc
         _logger = logger;
     }
 
+    public event EventHandler<EmbeddingIndexProgress>? ProgressChanged;
+
     public async Task RebuildPendingAsync(CancellationToken ct = default)
     {
         await _runGate.WaitAsync(ct);
@@ -64,6 +66,7 @@ public sealed class EmbeddingIndexMaintenanceService : IEmbeddingIndexMaintenanc
 
             state.Completed = state.KnowledgeCompleted && state.MemoryCompleted;
             await SaveStateAsync(state, ct);
+            await PublishProgressAsync(state, ct);
             if (state.Completed)
                 _logger.LogInformation("Embedding reindex completed for profile {Profile}.", state.Profile[..12]);
         }
@@ -98,6 +101,7 @@ public sealed class EmbeddingIndexMaintenanceService : IEmbeddingIndexMaintenanc
             {
                 state.KnowledgeCompleted = true;
                 await SaveStateAsync(state, ct);
+                await PublishProgressAsync(state, ct);
                 return;
             }
 
@@ -117,6 +121,7 @@ public sealed class EmbeddingIndexMaintenanceService : IEmbeddingIndexMaintenanc
             await _vectors.UpsertBatchAsync(records, ct);
             state.KnowledgeCursor = batch[^1].Id;
             await SaveStateAsync(state, ct);
+            await PublishProgressAsync(state, ct);
         }
     }
 
@@ -135,6 +140,7 @@ public sealed class EmbeddingIndexMaintenanceService : IEmbeddingIndexMaintenanc
             {
                 state.MemoryCompleted = true;
                 await SaveStateAsync(state, ct);
+                await PublishProgressAsync(state, ct);
                 return;
             }
 
@@ -159,6 +165,76 @@ public sealed class EmbeddingIndexMaintenanceService : IEmbeddingIndexMaintenanc
                 setters => setters.SetProperty(entry => entry.IndexStatus, MemoryIndexStatus.Indexed), ct);
             state.MemoryCursor = batch[^1].Id;
             await SaveStateAsync(state, ct);
+            await PublishProgressAsync(state, ct);
+        }
+    }
+
+    public Task<EmbeddingReindexState?> GetStateAsync(CancellationToken ct = default) =>
+        LoadStateAsync(ct);
+
+    public async Task<EmbeddingIndexProgress?> GetProgressAsync(CancellationToken ct = default)
+    {
+        var state = await LoadStateAsync(ct);
+        if (state is null) return null;
+
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var knowledgeTotal = await db.KnowledgeChunks.CountAsync(ct);
+        var memoryTotal = await db.MemoryEntries.CountAsync(entry => entry.ExternalId != string.Empty, ct);
+        var knowledgeDone = state.KnowledgeCompleted
+            ? knowledgeTotal
+            : await db.KnowledgeChunks.CountAsync(chunk => chunk.Id <= state.KnowledgeCursor, ct);
+        var memoryDone = state.MemoryCompleted
+            ? memoryTotal
+            : await db.MemoryEntries.CountAsync(
+                entry => entry.ExternalId != string.Empty && entry.Id <= state.MemoryCursor, ct);
+        return new EmbeddingIndexProgress(
+            state.Profile,
+            knowledgeDone,
+            knowledgeTotal,
+            memoryDone,
+            memoryTotal,
+            state.KnowledgeCompleted,
+            state.MemoryCompleted);
+    }
+
+    public async Task<EmbeddingReindexState> MarkPendingAsync(string profile, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(profile))
+            throw new ArgumentException("Embedding profile fingerprint is required.", nameof(profile));
+
+        await _runGate.WaitAsync(ct);
+        try
+        {
+            var existing = await LoadStateAsync(ct);
+            if (existing is not null && string.Equals(existing.Profile, profile, StringComparison.Ordinal))
+                return existing;
+
+            var state = new EmbeddingReindexState { Profile = profile };
+            await SaveStateAsync(state, ct);
+            await PublishProgressAsync(state, ct);
+            return state;
+        }
+        finally
+        {
+            _runGate.Release();
+        }
+    }
+
+    private async Task PublishProgressAsync(EmbeddingReindexState state, CancellationToken ct)
+    {
+        try
+        {
+            var snapshot = await GetProgressAsync(ct);
+            if (snapshot is not null)
+                ProgressChanged?.Invoke(this, snapshot);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to publish embedding reindex progress.");
         }
     }
 

@@ -11,15 +11,21 @@ public class RoleService : IRoleService
     private readonly IDbContextFactory<AppDbContext> _factory;
     private readonly ILogger<RoleService> _logger;
     private readonly IVectorStore? _vectors;
+    private readonly ISceneLifecycleService? _sceneLifecycle;
+    private readonly IStoryRuntimeService? _storyRuntime;
 
     public RoleService(
         IDbContextFactory<AppDbContext> factory,
         ILogger<RoleService> logger,
-        IVectorStore? vectors = null)
+        IVectorStore? vectors = null,
+        ISceneLifecycleService? sceneLifecycle = null,
+        IStoryRuntimeService? storyRuntime = null)
     {
         _factory = factory;
         _logger = logger;
         _vectors = vectors;
+        _sceneLifecycle = sceneLifecycle;
+        _storyRuntime = storyRuntime;
     }
 
     public async Task<IReadOnlyList<Role>> GetAllAsync(CancellationToken ct = default)
@@ -105,6 +111,10 @@ public class RoleService : IRoleService
 
     public async Task DeleteAsync(int id, CancellationToken ct = default)
     {
+        // Close/leave any live auto-scene state while the role still exists so the
+        // global story lock and scene titles are updated through the normal lifecycle.
+        await CloseActiveScenesForRoleAsync(id, ct);
+
         await using var db = await _factory.CreateDbContextAsync(ct);
         var role = await db.Roles.FirstOrDefaultAsync(r => r.Id == id, ct);
         if (role is null) return;
@@ -120,6 +130,7 @@ public class RoleService : IRoleService
             .Where(c => c.RoleId == id)
             .Select(c => c.Id)
             .ToListAsync(ct);
+        var deletedConversationIds = new List<int>(conversationIds);
 
         if (conversationIds.Count > 0)
         {
@@ -155,6 +166,7 @@ public class RoleService : IRoleService
 
             if (emptyGroupIds.Count > 0)
             {
+                deletedConversationIds.AddRange(emptyGroupIds);
                 var messageIds = await db.Messages.Where(m => emptyGroupIds.Contains(m.ConversationId))
                     .Select(m => m.Id).ToListAsync(ct);
                 var attachments = await db.MessageAttachments.Where(a => messageIds.Contains(a.MessageId)).ToListAsync(ct);
@@ -168,6 +180,10 @@ public class RoleService : IRoleService
         db.MemoryEntries.RemoveRange(db.MemoryEntries.Where(m => m.RoleId == id));
         db.RoleKnowledgeGroups.RemoveRange(db.RoleKnowledgeGroups.Where(x => x.RoleId == id));
         db.Roles.Remove(role);
+
+        // Safety net: if the lifecycle could not run above, never leave the global
+        // story lock pointing at a conversation/session owned by the deleted role.
+        await RepairRoleSceneStateAfterDeleteAsync(db, deletedConversationIds, id, ct);
 
         await db.SaveChangesAsync(ct);
         if (_vectors is not null)
@@ -190,7 +206,126 @@ public class RoleService : IRoleService
             }
             catch { /* database deletion remains authoritative */ }
         }
+
+        if (_storyRuntime is not null)
+        {
+            try
+            {
+                // Trigger dangling-scene self-repair once more after the deletion commits.
+                await _storyRuntime.GetOrCreateAsync(CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Story-lock repair after role deletion {RoleId} failed.", id);
+            }
+        }
+
         _logger.LogInformation("Deleted role {Id} ({IsPreset}) along with {Conv} conversation(s).", id, role.IsPreset, conversationIds.Count);
+    }
+
+    private async Task CloseActiveScenesForRoleAsync(int roleId, CancellationToken ct)
+    {
+        if (_sceneLifecycle is null) return;
+
+        List<int> mainSceneConversationIds = [];
+        List<int> guestSceneConversationIds = [];
+        await using (var db = await _factory.CreateDbContextAsync(ct))
+        {
+            var sessions = await db.SceneSessions.AsNoTracking()
+                .Where(session => session.Status != SceneSessionStatus.Closed &&
+                                  session.TransientConversationId != null &&
+                                  (session.MainRoleId == roleId ||
+                                   db.ConversationMembers.Any(member =>
+                                       member.ConversationId == session.TransientConversationId &&
+                                       member.RoleId == roleId &&
+                                       member.Presence == SceneParticipantPresence.Present)))
+                .ToListAsync(ct);
+
+            foreach (var session in sessions)
+            {
+                var conversationId = session.TransientConversationId!.Value;
+                if (session.MainRoleId == roleId)
+                {
+                    mainSceneConversationIds.Add(conversationId);
+                    continue;
+                }
+
+                var member = await db.ConversationMembers.AsNoTracking()
+                    .FirstOrDefaultAsync(item =>
+                        item.ConversationId == conversationId &&
+                        item.RoleId == roleId &&
+                        item.Presence == SceneParticipantPresence.Present, ct);
+                if (member is not null)
+                    guestSceneConversationIds.Add(conversationId);
+            }
+        }
+
+        foreach (var conversationId in mainSceneConversationIds)
+        {
+            try
+            {
+                await _sceneLifecycle.CloseAsync(
+                    conversationId,
+                    "角色已被删除，相关自动场景一并结束。",
+                    "删除角色",
+                    ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to close active scene {ConversationId} while deleting role {RoleId}.", conversationId, roleId);
+            }
+        }
+
+        foreach (var conversationId in guestSceneConversationIds)
+        {
+            try
+            {
+                await _sceneLifecycle.RemoveParticipantAsync(conversationId, roleId, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to remove role {RoleId} from active scene {ConversationId} before deletion.", roleId, conversationId);
+            }
+        }
+    }
+
+    private static async Task RepairRoleSceneStateAfterDeleteAsync(
+        AppDbContext db,
+        IReadOnlyCollection<int> deletedConversationIds,
+        int roleId,
+        CancellationToken ct)
+    {
+        var orphanSessions = await db.SceneSessions
+            .Where(session => session.MainRoleId == roleId && session.Status != SceneSessionStatus.Closed)
+            .ToListAsync(ct);
+
+        var invalidConversationIds = deletedConversationIds.Where(id => id > 0).ToHashSet();
+        foreach (var session in orphanSessions)
+        {
+            if (session.TransientConversationId is int conversationId)
+                invalidConversationIds.Add(conversationId);
+            session.Status = SceneSessionStatus.Closed;
+            session.EndedAt = DateTime.UtcNow;
+            session.TransientConversationId = null;
+            if (string.IsNullOrWhiteSpace(session.Summary))
+                session.Summary = "角色已被删除，相关自动场景一并结束。";
+            session.ClosureReason = "删除角色";
+            if (string.IsNullOrWhiteSpace(session.FinalTitleSnapshot))
+                session.FinalTitleSnapshot = session.CurrentTitle;
+        }
+
+        if (invalidConversationIds.Count == 0) return;
+        var stories = await db.StorySessions
+            .Where(story => story.ActiveSceneConversationId != null &&
+                            invalidConversationIds.Contains(story.ActiveSceneConversationId.Value))
+            .ToListAsync(ct);
+        foreach (var story in stories)
+        {
+            story.ActiveSceneConversationId = null;
+            story.ActiveSceneSessionId = null;
+            story.Revision++;
+            story.UpdatedAt = DateTime.UtcNow;
+        }
     }
 
     public async Task EnsurePresetsSeededAsync(CancellationToken ct = default)

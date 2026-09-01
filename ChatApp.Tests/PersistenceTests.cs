@@ -371,7 +371,7 @@ public class PersistenceTests
     {
         public Task UpsertAsync(VectorRecord record, CancellationToken ct = default) => Task.CompletedTask;
         public Task UpsertBatchAsync(IEnumerable<VectorRecord> records, CancellationToken ct = default) => Task.CompletedTask;
-        public Task<IReadOnlyList<VectorSearchHit>> SearchAsync(float[] queryVector, string scope, int topK, double minScore = 0, IReadOnlySet<string>? allowedIds = null, CancellationToken ct = default) =>
+        public Task<IReadOnlyList<VectorSearchHit>> SearchAsync(float[] queryVector, string scope, int topK, double minScore = 0, IReadOnlySet<string>? allowedIds = null, string? requiredProfile = null, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<VectorSearchHit>>(Array.Empty<VectorSearchHit>());
         public Task DeleteAsync(string id, CancellationToken ct = default) => Task.CompletedTask;
         public Task DeleteByScopeAsync(string scope, CancellationToken ct = default) => Task.CompletedTask;

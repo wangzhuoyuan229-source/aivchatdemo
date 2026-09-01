@@ -21,7 +21,23 @@ public interface IStoryRuntimeService
     Task<DialogueTurn?> FindOpenTurnAsync(int storySessionId, CancellationToken ct = default);
     Task<DialogueTurn> AttachOpenTurnAsync(int storySessionId, int conversationId, CancellationToken ct = default);
     Task AttachUserMessageAsync(int dialogueTurnId, int userMessageId, CancellationToken ct = default);
+    Task<NarrativeTimeAdvanceProposal?> PreviewTimeCueAsync(
+        int dialogueTurnId,
+        string text,
+        NarrativeTimeAdvanceSource source,
+        CancellationToken ct = default);
     Task<StoryRuntimeSnapshot> ApplyTimeCueAsync(int dialogueTurnId, string text, CancellationToken ct = default);
+
+    /// <summary>
+    /// Applies a validated assistant-authored time cue and updates the persisted
+    /// assistant message snapshot. Callers must only invoke this after consuming
+    /// the model's hidden time-advance marker.
+    /// </summary>
+    Task<StoryRuntimeSnapshot> ApplyAssistantTimeCueAsync(
+        int dialogueTurnId,
+        int assistantMessageId,
+        string text,
+        CancellationToken ct = default);
     Task CompleteTurnAsync(int dialogueTurnId, CancellationToken ct = default);
     Task ReopenTurnAsync(int dialogueTurnId, CancellationToken ct = default);
     Task AbandonTurnAsync(int dialogueTurnId, CancellationToken ct = default);

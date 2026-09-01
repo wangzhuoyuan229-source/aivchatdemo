@@ -30,7 +30,9 @@ public class ConfigurationService : IConfigurationService
             if (row.Value.IndexOf("modelProfileVersion", StringComparison.OrdinalIgnoreCase) < 0)
                 settings.ModelProfileVersion = 1;
             settings.MigrateToRemoteApiOnly();
-            settings.MigrateToCurrentModelProfile();
+            // Model-profile migration is a persisted, startup-owned operation in
+            // InfrastructureModule.InitializeAsync; applying it again on every load
+            // would let two copies of the same migration logic drift.
             RegisterSecrets(settings);
             return settings;
         }

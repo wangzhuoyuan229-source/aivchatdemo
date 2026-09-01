@@ -15,6 +15,7 @@ public interface IVectorStore
         int topK,
         double minScore = 0,
         IReadOnlySet<string>? allowedIds = null,
+        string? requiredProfile = null,
         CancellationToken ct = default);
 
     Task DeleteAsync(string id, CancellationToken ct = default);

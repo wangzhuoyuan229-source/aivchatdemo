@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ChatApp.Core.Settings;
+using Microsoft.Extensions.Logging;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
 
@@ -19,19 +20,60 @@ internal static partial class SuggestedReplyPostProcessor
         string visibleReply,
         IReadOnlyList<string> markerOptions,
         AiSettings settings,
-        CancellationToken ct)
+        CancellationToken ct,
+        ILogger? logger = null)
     {
         var normalized = NormalizeOptions(markerOptions, stripLeadingVerb: false);
-        if (normalized.Count > 0) return normalized;
+        if (normalized.Count > 0)
+            return ReturnOptions(normalized, visibleReply, "marker", logger);
 
         if (string.IsNullOrWhiteSpace(visibleReply) || !HasUserQuestion(visibleReply))
             return Array.Empty<string>();
 
         var deterministic = ExtractDeterministicOptions(visibleReply);
-        if (deterministic.Count >= 2) return deterministic;
+        if (deterministic.Count >= 2)
+            return ReturnOptions(deterministic, visibleReply, "deterministic", logger);
 
         var generated = await TryGenerateWithModelAsync(visibleReply, settings, ct);
-        return generated.Count >= 2 ? generated : BuildSafeFallback(visibleReply);
+        return generated.Count >= 2
+            ? ReturnOptions(generated, visibleReply, "model", logger)
+            : ReturnOptions(BuildSafeFallback(visibleReply), visibleReply, "fallback", logger);
+    }
+
+    private static IReadOnlyList<string> ReturnOptions(
+        IReadOnlyList<string> options,
+        string visibleReply,
+        string source,
+        ILogger? logger)
+    {
+        var safe = HasMajorDecisionSignal(visibleReply)
+            ? NeutralDecisionFallback()
+            : options
+                .Where(option => !IsMajorDecisionOption(option))
+                .Distinct(StringComparer.Ordinal)
+                .Take(3)
+                .ToList();
+        logger?.LogInformation(
+            "Suggested replies source={Source}, count={Count}, majorDecisionFiltered={MajorDecisionFiltered}.",
+            source,
+            safe.Count,
+            HasMajorDecisionSignal(visibleReply));
+        return safe;
+    }
+
+    private static IReadOnlyList<string> NeutralDecisionFallback() => new[] { "再想想", "先确认情况" };
+
+    internal static bool HasMajorDecisionSignal(string reply)
+    {
+        if (string.IsNullOrWhiteSpace(reply)) return false;
+        var tail = reply.Length <= 600 ? reply : reply[^600..];
+        return MajorDecisionRegex().IsMatch(tail);
+    }
+
+    internal static bool IsMajorDecisionOption(string option)
+    {
+        if (string.IsNullOrWhiteSpace(option)) return false;
+        return MajorDecisionRegex().IsMatch(option);
     }
 
     internal static bool HasUserQuestion(string reply)
@@ -196,4 +238,7 @@ internal static partial class SuggestedReplyPostProcessor
 
     [GeneratedRegex(@"(?:^|\n)\s*(?:[1-3][.、．)]|[一二三][、.．)]?)\s*(?<option>[^\n]{1,24})")]
     private static partial Regex NumberedOptionRegex();
+
+    [GeneratedRegex(@"(?:辞职|离职|退学|离婚|分手|绝交|解散|注销|永久删除|删号|求婚|结婚|订婚|表白|告白|在一起|承诺|保证|答应|发誓|签约|签合同|付款|支付|转账|汇款|借钱|贷款|投资|抵押|卖房|买房|卖车|自尽|轻生|安乐死|想死|去死|生死|杀了他|杀了她)")]
+    private static partial Regex MajorDecisionRegex();
 }

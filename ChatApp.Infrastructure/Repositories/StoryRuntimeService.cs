@@ -19,6 +19,7 @@ public sealed class StoryRuntimeService : IStoryRuntimeService
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
         var story = await GetOrCreateEntityAsync(db, ct);
+        await RepairActiveSceneReferenceAsync(db, story, ct);
         return ToSnapshot(story);
     }
 
@@ -36,6 +37,7 @@ public sealed class StoryRuntimeService : IStoryRuntimeService
             conversation.StorySessionId = story.Id;
             await db.SaveChangesAsync(ct);
         }
+        await RepairActiveSceneReferenceAsync(db, story, ct);
         return ToSnapshot(story);
     }
 
@@ -53,6 +55,7 @@ public sealed class StoryRuntimeService : IStoryRuntimeService
             story = await GetOrCreateEntityAsync(db, ct);
             conversation.StorySessionId = story.Id;
         }
+        await RepairActiveSceneReferenceAsync(db, story, ct);
         if (story.ActiveSceneConversationId is int activeId && activeId != conversationId)
             throw new InvalidOperationException("当前剧情时间已有活动场景，请先返回该场景继续或结束剧情。");
 
@@ -127,10 +130,60 @@ public sealed class StoryRuntimeService : IStoryRuntimeService
         await db.SaveChangesAsync(ct);
     }
 
+    public async Task<NarrativeTimeAdvanceProposal?> PreviewTimeCueAsync(
+        int dialogueTurnId,
+        string text,
+        NarrativeTimeAdvanceSource source,
+        CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var turn = await db.DialogueTurns.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.Id == dialogueTurnId, ct);
+        if (turn is null) return null;
+        var story = await db.StorySessions.AsNoTracking()
+            .FirstAsync(item => item.Id == turn.StorySessionId, ct);
+        if (await db.NarrativeTimelineEvents.AsNoTracking()
+            .AnyAsync(item => item.IdempotencyKey == $"turn:{turn.Id}:time", ct))
+            return null;
+
+        var inferred = InferTime(text, story.DayIndex, story.Period, story.MinuteOfDay);
+        if (inferred is null ||
+            inferred.Value.DayIndex == story.DayIndex &&
+            inferred.Value.Period == story.Period &&
+            inferred.Value.MinuteOfDay == story.MinuteOfDay)
+            return null;
+
+        var sourceLabel = source == NarrativeTimeAdvanceSource.User ? "用户" : "AI角色";
+        return new NarrativeTimeAdvanceProposal(
+            story.DayIndex,
+            story.Period,
+            story.MinuteOfDay,
+            inferred.Value.DayIndex,
+            inferred.Value.Period,
+            inferred.Value.MinuteOfDay,
+            inferred.Value.Reason.Replace("用户", sourceLabel, StringComparison.Ordinal),
+            source);
+    }
+
     public async Task<StoryRuntimeSnapshot> ApplyTimeCueAsync(
         int dialogueTurnId,
         string text,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        await ApplyTimeCueCoreAsync(dialogueTurnId, null, text, "用户", ct);
+
+    public async Task<StoryRuntimeSnapshot> ApplyAssistantTimeCueAsync(
+        int dialogueTurnId,
+        int assistantMessageId,
+        string text,
+        CancellationToken ct = default) =>
+        await ApplyTimeCueCoreAsync(dialogueTurnId, assistantMessageId, text, "AI角色", ct);
+
+    private async Task<StoryRuntimeSnapshot> ApplyTimeCueCoreAsync(
+        int dialogueTurnId,
+        int? assistantMessageId,
+        string text,
+        string sourceLabel,
+        CancellationToken ct)
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -149,14 +202,14 @@ public sealed class StoryRuntimeService : IStoryRuntimeService
                 {
                     StorySessionId = story.Id,
                     DialogueTurnId = turn.Id,
-                    SourceMessageId = turn.UserMessageId,
+                    SourceMessageId = assistantMessageId ?? turn.UserMessageId,
                     FromDayIndex = story.DayIndex,
                     FromPeriod = story.Period,
                     FromMinuteOfDay = story.MinuteOfDay,
                     ToDayIndex = inferred.Value.DayIndex,
                     ToPeriod = inferred.Value.Period,
                     ToMinuteOfDay = inferred.Value.MinuteOfDay,
-                    Reason = inferred.Value.Reason,
+                    Reason = inferred.Value.Reason.Replace("用户", sourceLabel, StringComparison.Ordinal),
                     IdempotencyKey = idempotencyKey
                 });
                 story.DayIndex = inferred.Value.DayIndex;
@@ -174,6 +227,11 @@ public sealed class StoryRuntimeService : IStoryRuntimeService
         {
             var message = await db.Messages.FirstOrDefaultAsync(item => item.Id == messageId, ct);
             if (message is not null) ApplySnapshot(message, turn);
+        }
+        if (assistantMessageId is int assistantId)
+        {
+            var assistantMessage = await db.Messages.FirstOrDefaultAsync(item => item.Id == assistantId, ct);
+            if (assistantMessage is not null) ApplySnapshot(assistantMessage, turn);
         }
         await RefreshActiveScenePresentationAsync(db, story, ct);
         await db.SaveChangesAsync(ct);
@@ -223,6 +281,8 @@ public sealed class StoryRuntimeService : IStoryRuntimeService
         var period = currentPeriod;
         var minute = currentMinute;
         var reason = string.Empty;
+
+        if (HasNonCurrentTimeContext(value)) return null;
 
         var dayLabel = Regex.Match(value, @"Day\s*(?<day>\d+)", RegexOptions.IgnoreCase);
         if (dayLabel.Success && int.TryParse(dayLabel.Groups["day"].Value, out var explicitDay) && explicitDay >= currentDay)
@@ -278,8 +338,108 @@ public sealed class StoryRuntimeService : IStoryRuntimeService
             }
         }
 
+        if (reason.Length == 0)
+        {
+            var landmark = InferLandmarkTime(value, currentDay, currentPeriod, currentMinute);
+            if (landmark is not null) return landmark;
+        }
+
         if (reason.Length == 0 || day < currentDay || day == currentDay && period < currentPeriod) return null;
         return new InferredNarrativeTime(day, period, minute, reason);
+    }
+
+    private static bool HasNonCurrentTimeContext(string text) => Regex.IsMatch(
+        text,
+        @"(?:回忆|回想|想起|还记得|曾经|过去).{0,32}(?:早上|上午|中午|下午|晚上|夜幕|暮色|天色|夕阳|早餐|早饭|午餐|午饭|晚餐|晚饭|吃饭|收工|工作|睡|醒|抵达)|
+          (?:如果|假如|要是|可能|也许|打算|计划|准备|以后|将来|改天).{0,24}(?:吃饭|用餐|收工|工作|天黑|入夜|睡|醒|出发|抵达|结束)|
+          (?:没有|并未|尚未|还没|不要|别).{0,14}(?:吃饭|用餐|收工|工作|天黑|入夜|夜幕|睡|醒|出发|抵达|结束)",
+        RegexOptions.IgnorePatternWhitespace);
+
+    private static InferredNarrativeTime? InferLandmarkTime(
+        string text,
+        int currentDay,
+        NarrativePeriod currentPeriod,
+        int? currentMinute)
+    {
+        if (Regex.IsMatch(text, @"(?:熄灯|关灯|拉灭灯|上床|合眼|闭眼).{0,10}(?:入睡|睡下|睡着|沉入梦乡)|(?:入睡|睡下|睡着|沉入梦乡).{0,10}(?:一夜|直到天亮)|一夜(?:悄然)?过去"))
+            return new InferredNarrativeTime(currentDay + 1, NarrativePeriod.AM, 8 * 60, "用户以过夜动作推进到次日清晨");
+
+        if (Regex.IsMatch(text, @"(?:清晨|晨光|天亮).{0,12}(?:醒来|睁眼|起床)|(?:醒来|睁眼|起床).{0,12}(?:清晨|晨光|天亮)"))
+        {
+            var nextDay = currentPeriod == NarrativePeriod.PM || currentMinute is >= 8 * 60
+                ? currentDay + 1
+                : currentDay;
+            return new InferredNarrativeTime(nextDay, NarrativePeriod.AM, 8 * 60, "用户以醒来动作推进到清晨");
+        }
+
+        if (Regex.IsMatch(text, @"(?:早餐|早饭).{0,10}(?:开始|端上|摆上|吃完|用完|结束)|(?:开始|端上|摆上|吃完|用完|结束).{0,10}(?:早餐|早饭)"))
+            return ForwardWithinDay(currentDay, currentPeriod, currentMinute, 8 * 60, "用户以早餐动作推进时间");
+        if (Regex.IsMatch(text, @"(?:午餐|午饭).{0,10}(?:开始|端上|摆上|吃完|用完|结束|解决)|(?:开始|端上|摆上|吃完|用完|结束|解决).{0,10}(?:午餐|午饭)"))
+            return ForwardWithinDay(currentDay, currentPeriod, currentMinute, 12 * 60, "用户以午餐动作推进时间");
+        if (Regex.IsMatch(text, @"(?:晚餐|晚饭).{0,10}(?:开始|端上|摆上|吃完|用完|结束|解决)|(?:开始|端上|摆上|吃完|用完|结束|解决).{0,10}(?:晚餐|晚饭)"))
+            return ForwardWithinDay(currentDay, currentPeriod, currentMinute, 18 * 60 + 30, "用户以晚餐动作推进时间");
+        if (Regex.IsMatch(text, @"(?:结束|完成|处理完).{0,12}(?:一天|全天|今日|最后).{0,10}(?:工作|任务|文件)|(?:一天|全天|今日|最后).{0,10}(?:工作|任务|文件).{0,10}(?:结束|完成|合上)|(?:工作告一段落|结束今天的工作|今日收工|终于收工|合上最后一份文件)"))
+            return ForwardWithinDay(currentDay, currentPeriod, currentMinute, 18 * 60, "用户以全天工作结束推进时间");
+        if (currentPeriod == NarrativePeriod.AM && Regex.IsMatch(text, @"(?:长途|数小时|一路颠簸|漫长车程|漫长路程).{0,18}(?:抵达|到达|结束)|(?:抵达|到达|车程结束|路程结束).{0,18}(?:长途|数小时|一路颠簸|目的地)"))
+            return new InferredNarrativeTime(currentDay, NarrativePeriod.PM, 15 * 60, "用户以长途抵达动作推进时间");
+        if (Regex.IsMatch(text, @"(?:夜幕(?:已经|悄然|渐渐)?降临|暮色(?:四合|降临|渐浓)|华灯初上|夕阳(?:西下|落尽)|天色(?:已经|渐渐|逐渐)?(?:暗下|变暗|已晚)|正式入夜)"))
+            return ForwardWithinDay(currentDay, currentPeriod, currentMinute, 18 * 60 + 30, "用户以夜幕降临推进时间");
+        return null;
+    }
+
+    private static InferredNarrativeTime? ForwardWithinDay(
+        int currentDay,
+        NarrativePeriod currentPeriod,
+        int? currentMinute,
+        int targetMinute,
+        string reason)
+    {
+        var targetPeriod = targetMinute < 12 * 60 ? NarrativePeriod.AM : NarrativePeriod.PM;
+        if (targetPeriod < currentPeriod) return null;
+        if (targetPeriod == currentPeriod && currentMinute.HasValue && targetMinute <= currentMinute.Value) return null;
+        return new InferredNarrativeTime(currentDay, targetPeriod, targetMinute, reason);
+    }
+
+    private static async Task RepairActiveSceneReferenceAsync(
+        AppDbContext db,
+        StorySession story,
+        CancellationToken ct)
+    {
+        if (story.ActiveSceneConversationId is not int conversationId) return;
+
+        var scene = await db.Conversations.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.Id == conversationId, ct);
+        var sessionId = story.ActiveSceneSessionId;
+        var session = sessionId is int sid
+            ? await db.SceneSessions.FirstOrDefaultAsync(item => item.Id == sid, ct)
+            : null;
+        var isValid = scene is not null &&
+                      scene.Type == ConversationType.Group &&
+                      scene.Origin == ConversationOrigin.AutoScene &&
+                      scene.SceneSessionId == sessionId &&
+                      session is not null &&
+                      session.Status == SceneSessionStatus.Active &&
+                      session.TransientConversationId == conversationId;
+        if (isValid) return;
+
+        story.ActiveSceneConversationId = null;
+        story.ActiveSceneSessionId = null;
+        story.Revision++;
+        story.UpdatedAt = DateTime.UtcNow;
+
+        if (session is not null && session.Status != SceneSessionStatus.Closed)
+        {
+            session.Status = SceneSessionStatus.Closed;
+            session.EndedAt = DateTime.UtcNow;
+            session.TransientConversationId = null;
+            if (string.IsNullOrWhiteSpace(session.Summary))
+                session.Summary = "关联会话已不存在，场景由运行时完整性修复自动关闭。";
+            session.ClosureReason = "integrity-repair";
+            if (string.IsNullOrWhiteSpace(session.FinalTitleSnapshot))
+                session.FinalTitleSnapshot = session.CurrentTitle;
+        }
+
+        await db.SaveChangesAsync(ct);
     }
 
     private static async Task<StorySession> GetOrCreateEntityAsync(AppDbContext db, CancellationToken ct)

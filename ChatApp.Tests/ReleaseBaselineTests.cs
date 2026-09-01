@@ -8,7 +8,7 @@ namespace ChatApp.Tests;
 
 public class ReleaseBaselineTests
 {
-    private const string ExpectedVersion = "1.4.5";
+    private const string ExpectedVersion = "1.4.6";
 
     [Fact]
     public void ProductVersionIsConsistentAcrossReleaseFiles()
@@ -28,7 +28,7 @@ public class ReleaseBaselineTests
             File.ReadAllText(Path.Combine(root, "ChatApp.UI", "MainWindow.xaml")));
         Assert.Contains($"当前版本：**v{ExpectedVersion}**",
             File.ReadAllText(Path.Combine(root, "README.md")));
-        Assert.Contains($"## [{ExpectedVersion}] - 2026-08-31",
+        Assert.Contains($"## [{ExpectedVersion}] - 2026-09-01",
             File.ReadAllText(Path.Combine(root, "CHANGELOG.md")));
     }
 

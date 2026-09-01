@@ -6,6 +6,7 @@ namespace ChatApp.Core.Settings;
 public static class EmbeddingProfile
 {
     public const string ReindexStateKey = "embedding-reindex-state";
+    public const string MetadataKey = "embeddingProfile";
 
     public static string CreateFingerprint(AiSettings settings)
     {
@@ -25,4 +26,17 @@ public sealed class EmbeddingReindexState
     public bool KnowledgeCompleted { get; set; }
     public bool MemoryCompleted { get; set; }
     public bool Completed { get; set; }
+}
+
+/// <summary>UI-facing snapshot of the resumable vector rebuild.</summary>
+public sealed record EmbeddingIndexProgress(
+    string Profile,
+    int KnowledgeDone,
+    int KnowledgeTotal,
+    int MemoryDone,
+    int MemoryTotal,
+    bool KnowledgeCompleted,
+    bool MemoryCompleted)
+{
+    public bool Completed => KnowledgeCompleted && MemoryCompleted;
 }

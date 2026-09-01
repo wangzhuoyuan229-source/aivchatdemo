@@ -9,6 +9,13 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace ChatApp.UI.ViewModels;
 
+public enum SecretKeyState
+{
+    Empty = 0,
+    Configured = 1,
+    Editing = 2
+}
+
 public partial class SettingsViewModel : ViewModelBase
 {
     public const string NoEmbeddingPreset = "未配置";
@@ -24,21 +31,23 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly IApiProbeService? _apiProbe;
     private readonly KnowledgeViewModel? _knowledgeViewModel;
     private readonly IUrlLauncher? _urlLauncher;
+    private readonly IEmbeddingIndexMaintenanceService? _embeddingMaintenance;
     private readonly SemaphoreSlim _saveGate = new(1, 1);
     private CancellationTokenSource? _autoSaveCts;
     private AiSettings _settings = new();
     private bool _isApplyingEmbeddingPreset;
     private bool _isApplyingVisionPreset;
     private bool _isApplyingUnifiedPreset;
+    private bool _isPreparingSecretEdit;
 
     private static readonly HashSet<string> PersistedPropertyNames = new()
     {
         nameof(UseUnifiedApi), nameof(UnifiedPresetName),
-        nameof(ApiBaseUrl), nameof(ApiKey), nameof(ChatModel), nameof(EmbeddingModel),
-        nameof(EmbeddingApiBaseUrl), nameof(EmbeddingApiKey), nameof(ContextWindowSize),
+        nameof(ApiBaseUrl), nameof(ApiKeyDisplay), nameof(ChatModel), nameof(EmbeddingModel),
+        nameof(EmbeddingApiBaseUrl), nameof(EmbeddingApiKeyDisplay), nameof(ContextWindowSize),
         nameof(MemoryTopK), nameof(KnowledgeTopK), nameof(KnowledgeMinScore),
         nameof(VisionProviderPresetName), nameof(VisionProtocol), nameof(VisionApiBaseUrl),
-        nameof(VisionApiKey), nameof(VisionModel), nameof(VisionTimeoutSeconds),
+        nameof(VisionApiKeyDisplay), nameof(VisionModel), nameof(VisionTimeoutSeconds),
         nameof(VisionMaxConcurrency), nameof(KnowledgeImageTopK), nameof(KnowledgeImageMinScore),
         nameof(KnowledgeContextCharBudget), nameof(KnowledgeNeighborRadius),
         nameof(ChatTemperature), nameof(ResponseStyleName), nameof(ThinkingEffortName),
@@ -52,19 +61,19 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private bool _useUnifiedApi;
     [ObservableProperty] private string _unifiedPresetName = UnifiedPresetNames.SiliconFlow;
     [ObservableProperty] private string _apiBaseUrl = string.Empty;
-    [ObservableProperty] private string _apiKey = string.Empty;
     [ObservableProperty] private string _apiKeyDisplay = string.Empty;
+    [ObservableProperty] private SecretKeyState _apiKeyState;
     [ObservableProperty] private string _chatModel = string.Empty;
     [ObservableProperty] private string _embeddingModel = string.Empty;
     [ObservableProperty] private string _embeddingApiBaseUrl = string.Empty;
-    [ObservableProperty] private string _embeddingApiKey = string.Empty;
     [ObservableProperty] private string _embeddingApiKeyDisplay = string.Empty;
+    [ObservableProperty] private SecretKeyState _embeddingApiKeyState;
     [ObservableProperty] private string _embeddingProviderPreset = NoEmbeddingPreset;
     [ObservableProperty] private string _visionProviderPresetName = VisionPresetNames.SiliconFlow;
     [ObservableProperty] private MultimodalApiProtocol _visionProtocol = MultimodalApiProtocol.ChatCompletions;
     [ObservableProperty] private string _visionApiBaseUrl = string.Empty;
-    [ObservableProperty] private string _visionApiKey = string.Empty;
     [ObservableProperty] private string _visionApiKeyDisplay = string.Empty;
+    [ObservableProperty] private SecretKeyState _visionApiKeyState;
     [ObservableProperty] private string _visionModel = string.Empty;
     [ObservableProperty] private int _visionTimeoutSeconds = 90;
     [ObservableProperty] private int _visionMaxConcurrency = 3;
@@ -159,31 +168,36 @@ public partial class SettingsViewModel : ViewModelBase
         ThinkingEffortNames.Off
     };
 
-    /// <summary>用户粘贴 API Key 后触发：根据 key 前缀 + 当前远程 ApiBaseUrl 综合识别服务商，
-    /// 自动填充对应的 ApiBaseUrl（如为空）、ChatModel 与 EmbeddingModel，并给出提示。</summary>
-    partial void OnApiKeyChanged(string value)
-    {
-        // 避免在加载数据时触发自动识别
-        if (_isLoading) return;
-        DetectProviderAndApplyModel(value, ApiBaseUrl);
-    }
-
+    /// <summary>用户输入或替换 API Key 后触发：识别服务商并写入私有设置对象。</summary>
     partial void OnApiKeyDisplayChanged(string value)
     {
-        if (_isLoading) return;
-        ApplySecretDisplay(value, newValue => ApiKey = newValue);
+        if (_isLoading || _isPreparingSecretEdit) return;
+        ApplySecretDisplay(value, newValue =>
+        {
+            _settings.ApiKey = newValue;
+            ApiKeyState = string.IsNullOrWhiteSpace(newValue) ? SecretKeyState.Editing : SecretKeyState.Editing;
+            if (!string.IsNullOrWhiteSpace(newValue)) DetectProviderAndApplyModel(newValue, ApiBaseUrl);
+        });
     }
 
     partial void OnEmbeddingApiKeyDisplayChanged(string value)
     {
-        if (_isLoading) return;
-        ApplySecretDisplay(value, newValue => EmbeddingApiKey = newValue);
+        if (_isLoading || _isPreparingSecretEdit) return;
+        ApplySecretDisplay(value, newValue =>
+        {
+            _settings.EmbeddingApiKey = newValue;
+            EmbeddingApiKeyState = SecretKeyState.Editing;
+        });
     }
 
     partial void OnVisionApiKeyDisplayChanged(string value)
     {
-        if (_isLoading) return;
-        ApplySecretDisplay(value, newValue => VisionApiKey = newValue);
+        if (_isLoading || _isPreparingSecretEdit) return;
+        ApplySecretDisplay(value, newValue =>
+        {
+            _settings.VisionApiKey = newValue;
+            VisionApiKeyState = SecretKeyState.Editing;
+        });
     }
 
     private static void ApplySecretDisplay(string value, Action<string> applyRaw)
@@ -202,12 +216,15 @@ public partial class SettingsViewModel : ViewModelBase
     private static string FormatSecretDisplay(string? raw) =>
         string.IsNullOrWhiteSpace(raw) ? string.Empty : SecretConfiguredPlaceholder;
 
+    private static SecretKeyState ResolveSecretKeyState(string? raw) =>
+        string.IsNullOrWhiteSpace(raw) ? SecretKeyState.Empty : SecretKeyState.Configured;
+
     /// <summary>当 ApiBaseUrl 变化时（用户从下拉选择），若已填 key 则重新识别推荐模型。</summary>
     partial void OnApiBaseUrlChanged(string value)
     {
         if (_isLoading) return;
-        if (!string.IsNullOrWhiteSpace(ApiKey) && !string.IsNullOrWhiteSpace(value))
-            DetectProviderAndApplyModel(ApiKey, value);
+        if (!string.IsNullOrWhiteSpace(_settings.ApiKey) && !string.IsNullOrWhiteSpace(value))
+            DetectProviderAndApplyModel(_settings.ApiKey, value);
     }
 
     private bool _isLoading;
@@ -454,7 +471,11 @@ public partial class SettingsViewModel : ViewModelBase
                 case NoEmbeddingPreset:
                     EmbeddingApiBaseUrl = string.Empty;
                     EmbeddingModel = string.Empty;
-                    EmbeddingApiKey = string.Empty;
+                    _settings.EmbeddingApiKey = string.Empty;
+                    _isPreparingSecretEdit = true;
+                    EmbeddingApiKeyDisplay = string.Empty;
+                    EmbeddingApiKeyState = SecretKeyState.Empty;
+                    _isPreparingSecretEdit = false;
                     EnableLongTermMemory = false;
                     EnableKnowledgeBase = false;
                     break;
@@ -513,7 +534,8 @@ public partial class SettingsViewModel : ViewModelBase
         IImageDescriptionService? imageDescriptions = null,
         KnowledgeViewModel? knowledgeViewModel = null,
         IApiProbeService? apiProbe = null,
-        IUrlLauncher? urlLauncher = null)
+        IUrlLauncher? urlLauncher = null,
+        IEmbeddingIndexMaintenanceService? embeddingMaintenance = null)
     {
         _config = config;
         _uiConfig = uiConfig;
@@ -521,12 +543,14 @@ public partial class SettingsViewModel : ViewModelBase
         _knowledgeViewModel = knowledgeViewModel;
         _apiProbe = apiProbe;
         _urlLauncher = urlLauncher;
+        _embeddingMaintenance = embeddingMaintenance;
         PropertyChanged += OnSettingPropertyChanged;
     }
 
     private void OnSettingPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (_isLoading || e.PropertyName is null || !PersistedPropertyNames.Contains(e.PropertyName))
+        if (_isLoading || _isPreparingSecretEdit || e.PropertyName is null ||
+            !PersistedPropertyNames.Contains(e.PropertyName))
             return;
 
         _autoSaveCts?.Cancel();
@@ -570,20 +594,20 @@ public partial class SettingsViewModel : ViewModelBase
             }
             UpdateUnifiedState();
             ApiBaseUrl = _settings.ApiBaseUrl;
-            ApiKey = _settings.ApiKey;
             ApiKeyDisplay = FormatSecretDisplay(_settings.ApiKey);
+            ApiKeyState = ResolveSecretKeyState(_settings.ApiKey);
             ChatModel = _settings.ChatModel;
             EmbeddingModel = _settings.EmbeddingModel;
             EmbeddingApiBaseUrl = _settings.EmbeddingApiBaseUrl;
-            EmbeddingApiKey = _settings.EmbeddingApiKey;
             EmbeddingApiKeyDisplay = FormatSecretDisplay(_settings.EmbeddingApiKey);
+            EmbeddingApiKeyState = ResolveSecretKeyState(_settings.EmbeddingApiKey);
             EmbeddingProviderPreset = DetectEmbeddingPreset(
                 _settings.EmbeddingApiBaseUrl, _settings.EmbeddingModel);
             VisionProviderPresetName = FormatVisionPreset(_settings.VisionProviderPreset);
             VisionProtocol = _settings.VisionProtocol;
             VisionApiBaseUrl = _settings.VisionApiBaseUrl;
-            VisionApiKey = _settings.VisionApiKey;
             VisionApiKeyDisplay = FormatSecretDisplay(_settings.VisionApiKey);
+            VisionApiKeyState = ResolveSecretKeyState(_settings.VisionApiKey);
             VisionModel = _settings.VisionModel;
             VisionTimeoutSeconds = _settings.VisionTimeoutSeconds;
             VisionMaxConcurrency = _settings.VisionMaxConcurrency;
@@ -640,6 +664,7 @@ public partial class SettingsViewModel : ViewModelBase
 
     private async Task<bool> SaveCoreAsync()
     {
+        var previousEmbeddingProfile = EmbeddingProfile.CreateFingerprint(_settings);
         if (!RemoteApiEndpointPolicy.TryNormalize(ApiBaseUrl, out var chatEndpoint, out var chatError))
         {
             StatusText = $"自动保存失败：{chatError}";
@@ -667,7 +692,6 @@ public partial class SettingsViewModel : ViewModelBase
         _settings.UseUnifiedApi = UseUnifiedApi;
         _settings.UnifiedPreset = ParseUnifiedPreset(UnifiedPresetName);
         _settings.ApiBaseUrl = chatEndpoint.ToString().TrimEnd('/');
-        _settings.ApiKey = ApiKey;
         _settings.ChatModel = ChatModel;
         _settings.EmbeddingModel = EmbeddingModel;
         if (!UseUnifiedApi)
@@ -676,14 +700,12 @@ public partial class SettingsViewModel : ViewModelBase
             // ignored at runtime; keep the stored values so switching back to
             // independent mode restores the previous configuration.
             _settings.EmbeddingApiBaseUrl = embeddingEndpoint?.ToString().TrimEnd('/') ?? string.Empty;
-            _settings.EmbeddingApiKey = EmbeddingApiKey;
         }
         _settings.VisionProviderPreset = ParseVisionPreset(VisionProviderPresetName);
         _settings.VisionProtocol = VisionProtocol;
         if (!UseUnifiedApi)
         {
             _settings.VisionApiBaseUrl = visionEndpoint?.ToString().TrimEnd('/') ?? string.Empty;
-            _settings.VisionApiKey = VisionApiKey;
         }
         _settings.VisionModel = VisionModel.Trim();
         _settings.VisionTimeoutSeconds = Math.Clamp(VisionTimeoutSeconds, 10, 600);
@@ -713,13 +735,28 @@ public partial class SettingsViewModel : ViewModelBase
 
         await _config.SaveAsync(_settings);
         RegisterSecrets();
+        var nextEmbeddingProfile = EmbeddingProfile.CreateFingerprint(_settings);
+        if (_embeddingMaintenance is not null &&
+            !string.Equals(previousEmbeddingProfile, nextEmbeddingProfile, StringComparison.Ordinal))
+        {
+            await _embeddingMaintenance.MarkPendingAsync(nextEmbeddingProfile, CancellationToken.None);
+            _ = _embeddingMaintenance.RebuildPendingAsync();
+        }
+        _isPreparingSecretEdit = true;
+        ApiKeyDisplay = FormatSecretDisplay(_settings.ApiKey);
+        ApiKeyState = ResolveSecretKeyState(_settings.ApiKey);
+        EmbeddingApiKeyDisplay = FormatSecretDisplay(_settings.EmbeddingApiKey);
+        EmbeddingApiKeyState = ResolveSecretKeyState(_settings.EmbeddingApiKey);
+        VisionApiKeyDisplay = FormatSecretDisplay(_settings.VisionApiKey);
+        VisionApiKeyState = ResolveSecretKeyState(_settings.VisionApiKey);
+        _isPreparingSecretEdit = false;
         if (_settings.EnableKnowledgeBase &&
             !string.IsNullOrWhiteSpace(_settings.EmbeddingModel) &&
             !string.IsNullOrWhiteSpace(_settings.ResolveEmbeddingApiKey()))
         {
             _ = _knowledgeViewModel?.ImportBundledKnowledgeAsync();
         }
-        if (string.IsNullOrWhiteSpace(ApiKey) || string.IsNullOrWhiteSpace(ChatModel))
+        if (string.IsNullOrWhiteSpace(_settings.ApiKey) || string.IsNullOrWhiteSpace(ChatModel))
         {
             StatusText = "已自动保存；填写 API Key 和聊天模型后即可对话";
         }
@@ -745,6 +782,69 @@ public partial class SettingsViewModel : ViewModelBase
         SecretRedaction.Register(_settings.ApiKey);
         SecretRedaction.Register(_settings.ResolveEmbeddingApiKey());
         SecretRedaction.Register(_settings.ResolveVisionApiKey());
+    }
+
+    [RelayCommand]
+    private void ReplaceApiKey()
+    {
+        _isPreparingSecretEdit = true;
+        ApiKeyState = SecretKeyState.Editing;
+        ApiKeyDisplay = string.Empty;
+        _isPreparingSecretEdit = false;
+    }
+
+    [RelayCommand]
+    private void ReplaceEmbeddingApiKey()
+    {
+        _isPreparingSecretEdit = true;
+        EmbeddingApiKeyState = SecretKeyState.Editing;
+        EmbeddingApiKeyDisplay = string.Empty;
+        _isPreparingSecretEdit = false;
+    }
+
+    [RelayCommand]
+    private void ReplaceVisionApiKey()
+    {
+        _isPreparingSecretEdit = true;
+        VisionApiKeyState = SecretKeyState.Editing;
+        VisionApiKeyDisplay = string.Empty;
+        _isPreparingSecretEdit = false;
+    }
+
+    [RelayCommand]
+    private async Task ClearApiKeyAsync()
+    {
+        _autoSaveCts?.Cancel();
+        _isPreparingSecretEdit = true;
+        _settings.ApiKey = string.Empty;
+        ApiKeyState = SecretKeyState.Empty;
+        ApiKeyDisplay = string.Empty;
+        _isPreparingSecretEdit = false;
+        await SaveAsync();
+    }
+
+    [RelayCommand]
+    private async Task ClearEmbeddingApiKeyAsync()
+    {
+        _autoSaveCts?.Cancel();
+        _isPreparingSecretEdit = true;
+        _settings.EmbeddingApiKey = string.Empty;
+        EmbeddingApiKeyState = SecretKeyState.Empty;
+        EmbeddingApiKeyDisplay = string.Empty;
+        _isPreparingSecretEdit = false;
+        await SaveAsync();
+    }
+
+    [RelayCommand]
+    private async Task ClearVisionApiKeyAsync()
+    {
+        _autoSaveCts?.Cancel();
+        _isPreparingSecretEdit = true;
+        _settings.VisionApiKey = string.Empty;
+        VisionApiKeyState = SecretKeyState.Empty;
+        VisionApiKeyDisplay = string.Empty;
+        _isPreparingSecretEdit = false;
+        await SaveAsync();
     }
 
     [RelayCommand]
