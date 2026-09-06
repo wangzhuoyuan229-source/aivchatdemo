@@ -173,7 +173,8 @@ public sealed class StoryRuntimeTests
             await using var verify = await factory.CreateDbContextAsync();
             var timelineEvent = await verify.NarrativeTimelineEvents.SingleAsync();
             Assert.Equal(assistant.Id, timelineEvent.SourceMessageId);
-            Assert.Contains("AI角色", timelineEvent.Reason);
+            Assert.Contains("已发生的晚餐事件", timelineEvent.Reason);
+            Assert.DoesNotContain("用户", timelineEvent.Reason);
             var persisted = await verify.Messages.SingleAsync(message => message.Id == assistant.Id);
             Assert.Equal(NarrativePeriod.PM, persisted.NarrativePeriod);
             Assert.Equal(18 * 60 + 30, persisted.NarrativeMinuteOfDay);

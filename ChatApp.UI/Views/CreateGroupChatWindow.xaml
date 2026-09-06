@@ -30,10 +30,10 @@
                         Background="{DynamicResource SubtleBrush}" ClipToBounds="True" Margin="0,0,12,0">
                     <controls:GroupAvatarView CustomAvatar="{Binding Avatar}" Avatars="{Binding SelectedAvatars}"/>
                 </Border>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
-                    <Button Classes="ghost" Content="选择图片" Click="SelectGroupAvatar_Click"/>
-                    <Button Classes="ghost" Content="使用成员拼图" Command="{Binding ClearAvatarCommand}"/>
-                </StackPanel>
+                <WrapPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Classes="ghost" Content="选择图片" Click="SelectGroupAvatar_Click" Margin="0,4,8,4"/>
+                    <Button Classes="ghost" Content="使用成员拼图" Command="{Binding ClearAvatarCommand}" Margin="0,4,0,4"/>
+                </WrapPanel>
             </Grid>
 
             <Grid Grid.Row="1" Margin="0,0,0,12">
@@ -76,9 +76,9 @@
         </Grid>
 
         <Border Grid.Row="2" Background="{DynamicResource PanelBrush}" BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,1,0,0" Padding="24,14">
-            <Grid>
-                <TextBlock Text="{Binding ErrorText}" Foreground="{DynamicResource DangerBrush}" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Left"/>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding ErrorText}" Foreground="{DynamicResource DangerBrush}" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button Classes="ghost" Content="取消" Command="{Binding CancelCommand}" Padding="20,8" Margin="0,0,8,0"/>
                     <Button Classes="primary" Content="创建并进入" Command="{Binding CreateCommand}" Padding="24,8"/>
                 </StackPanel>

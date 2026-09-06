@@ -1,10 +1,12 @@
 <UserControl x:Class="ChatApp.UI.Views.ChatView"
              xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:motion="using:ChatApp.UI.Behaviors"
              xmlns:vm="using:ChatApp.UI.ViewModels"
              xmlns:conv="using:ChatApp.UI.Converters"
              xmlns:controls="using:ChatApp.UI.Controls"
-             Background="{DynamicResource BgBrush}">
+             Background="{DynamicResource BgBrush}"
+             motion:UiMotion.IsEnabled="True" motion:UiMotion.Trigger="{Binding Conversation.Id}">
     <UserControl.Resources>
         <conv:BoolToAlignmentConverter x:Key="Align"/>
         <conv:BoolToFlowDirectionConverter x:Key="FlowDir"/>
@@ -23,7 +25,7 @@
         <!-- Header -->
         <Border Grid.Row="0" Background="{DynamicResource ChromeBrush}" BorderBrush="{DynamicResource DividerBrush}"
                 BorderThickness="0,0,0,1" Padding="22,15">
-            <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" RowSpacing="8">
                 <Border Grid.Column="0" Width="42" Height="42" CornerRadius="10"
                         Background="{DynamicResource AvatarRingBrush}" Margin="0,0,12,0" ClipToBounds="True">
                     <Grid>
@@ -44,29 +46,49 @@
                                Foreground="{DynamicResource WarnBrush}"
                                IsVisible="{Binding HasSceneNotice, Converter={StaticResource Bool2Vis}}"/>
                 </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0" Spacing="6">
-                    <Border Background="{DynamicResource SubtleBrush}" CornerRadius="10" Padding="9,4">
+                <WrapPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="{DynamicResource SubtleBrush}" CornerRadius="10" Padding="9,4" Margin="0,0,6,0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <TextBlock Text="{Binding NarrativeTimeText}" Foreground="{DynamicResource TextMainBrush}" FontSize="11"/>
                             <TextBlock Text="·" Foreground="{DynamicResource TextSubBrush}" FontSize="11"/>
                             <TextBlock Text="{Binding SceneContextText}" Foreground="{DynamicResource TextSubBrush}" FontSize="11"/>
                         </StackPanel>
                     </Border>
-                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="9,4"
+                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="9,4" Margin="0,0,6,0" VerticalAlignment="Center"
                             IsVisible="{Binding IsSending, Converter={StaticResource Bool2Vis}}">
                         <TextBlock Text="{Binding StatusText}" Foreground="{DynamicResource AccentSoftTextBrush}" FontSize="11"/>
                     </Border>
-                </StackPanel>
-                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Classes="ghost" Content="🧠 记忆" ToolTip.Tip="管理所有角色共享的长期记忆"
-                            Command="{Binding OpenMemoryCommand}" Margin="0,0,4,0"/>
-                    <Button Classes="ghost" Content="✏️ 重命名" Command="{Binding RenameConversationCommand}"
-                            ToolTip.Tip="重命名会话" Margin="0,0,4,0"/>
+
+                    <Button AutomationProperties.Name="记忆" Classes="ghost" ToolTip.Tip="管理所有角色共享的长期记忆"
+                            Command="{Binding OpenMemoryCommand}" Margin="0,0,4,0">
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Path Data="M 9,3 C 4,1 1,6 4,9 C 0,12 3,17 7,16 C 7,21 12,21 12,17 V 5 C 12,1 9,1 9,3 M 15,3 C 20,1 23,6 20,9 C 24,12 21,17 17,16 C 17,21 12,21 12,17 M 4,9 H 8 M 20,9 H 16" Width="18" Height="18" Stretch="Uniform"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <TextBlock Text="记忆" FontSize="14" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button AutomationProperties.Name="重命名" Classes="ghost" Command="{Binding RenameConversationCommand}"
+                            ToolTip.Tip="重命名会话" Margin="0,0,4,0">
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Path Data="M 3,15 L 15,3 L 19,7 L 7,19 L 2,20 Z M 12,6 L 16,10" Width="18" Height="18" Stretch="Uniform"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <TextBlock Text="重命名" FontSize="14" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
                     <Button Classes="ghost" Content="{Binding PinText}" Command="{Binding TogglePinCommand}"
                             ToolTip.Tip="置顶 / 取消置顶" Margin="0,0,4,0"/>
-                    <Button Classes="ghost" Content="⬇ 导出" ToolTip.Tip="导出为 Markdown / JSON"
-                            Click="Export_Click"/>
-                </StackPanel>
+                    <Button AutomationProperties.Name="导出" Classes="ghost" ToolTip.Tip="导出为 Markdown / JSON"
+                            Click="Export_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Path Data="M 10,1 V 14 M 5,9 L 10,14 L 15,9 M 2,14 V 19 H 18 V 14" Width="18" Height="18" Stretch="Uniform"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <TextBlock Text="导出" FontSize="14" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </WrapPanel>
             </Grid>
         </Border>
 
@@ -76,7 +98,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <Button Grid.Row="0" Classes="ghost" Content="加载更早消息" Padding="10,4" FontSize="11"
+            <Button Grid.Row="0" Classes="ghost" Content="加载更早消息" Padding="10,4" FontSize="14"
                     HorizontalAlignment="Center" Margin="0,6,0,0"
                     Command="{Binding LoadEarlierCommand}"
                     IsVisible="{Binding HasMoreMessages, Converter={StaticResource Bool2Vis}}"
@@ -116,6 +138,10 @@
                                                ToolTip.Tip="{Binding TimeText}"/>
                                     <TextBlock Text="{Binding Content}" TextWrapping="Wrap" FlowDirection="LeftToRight"
                                                FontSize="{Binding $parent[ItemsControl].DataContext.ChatFontSize}"/>
+                                    <TextBlock Text="{Binding SuggestedRepliesText}" TextWrapping="Wrap"
+                                               FontSize="11" Margin="0,7,0,0"
+                                               Foreground="{DynamicResource TextSubBrush}"
+                                               IsVisible="{Binding HasSuggestedReplies, Converter={StaticResource Bool2Vis}}"/>
                                     <ItemsControl ItemsSource="{Binding Attachments}" Margin="0,8,0,0">
                                         <ItemsControl.ItemsPanel>
                                             <ItemsPanelTemplate>
@@ -134,7 +160,7 @@
                                                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                                                                     IsVisible="{Binding IsAvailable, Converter={StaticResource Bool2VisInv}}">
                                                             <TextBlock Text="🖼️" FontSize="24" HorizontalAlignment="Center"/>
-                                                            <TextBlock Text="图片缺失或损坏" FontSize="10"
+                                                            <TextBlock Text="图片缺失或损坏" FontSize="14"
                                                                        Foreground="{DynamicResource TextSubBrush}"/>
                                                         </StackPanel>
                                                     </Grid>
@@ -158,7 +184,7 @@
                                                         Command="{Binding $parent[ScrollViewer].DataContext.OpenCitationCommand}"
                                                         CommandParameter="{Binding}"
                                                         ToolTip.Tip="点击在知识库中查看该文档">
-                                                    <TextBlock Text="{Binding DisplayText}" FontSize="11"
+                                                    <TextBlock Text="{Binding DisplayText}" FontSize="14" VerticalAlignment="Center"
                                                                Foreground="{DynamicResource AccentSoftTextBrush}"
                                                                TextTrimming="CharacterEllipsis" MaxWidth="180"/>
                                                 </Button>
@@ -167,22 +193,22 @@
                                     </ItemsControl>
 
                                     <!-- 消息操作 -->
-                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0" Spacing="2">
-                                        <Button Classes="ghost compact" Content="复制" FontSize="11"
+                                    <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                        <Button Classes="ghost compact" Content="复制" FontSize="14"
                                                 Command="{Binding $parent[ItemsControl].DataContext.CopyMessageCommand}"
                                                 CommandParameter="{Binding}"/>
-                                        <Button Classes="ghost compact" Content="编辑" FontSize="11"
+                                        <Button Classes="ghost compact" Content="编辑" FontSize="14"
                                                 IsVisible="{Binding CanEdit, Converter={StaticResource Bool2Vis}}"
                                                 Command="{Binding $parent[ItemsControl].DataContext.StartEditMessageCommand}"
                                                 CommandParameter="{Binding}"/>
-                                        <Button Classes="ghost compact" Content="撤回" FontSize="11"
+                                        <Button Classes="ghost compact" Content="撤回" FontSize="14"
                                                 IsVisible="{Binding CanRecall, Converter={StaticResource Bool2Vis}}"
                                                 Command="{Binding $parent[ItemsControl].DataContext.RecallMessageCommand}"
                                                 CommandParameter="{Binding}"/>
-                                        <Button Classes="ghost compact" Content="重新生成" FontSize="11"
+                                        <Button Classes="ghost compact" Content="重新生成" FontSize="14"
                                                 IsVisible="{Binding CanRegenerate, Converter={StaticResource Bool2Vis}}"
                                                 Command="{Binding $parent[ItemsControl].DataContext.RegenerateCommand}"/>
-                                    </StackPanel>
+                                    </WrapPanel>
                                 </StackPanel>
                             </Border>
                         </Grid>
@@ -199,23 +225,19 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="{Binding SuggestedRepliesText}" TextWrapping="Wrap"
-                           FontSize="11" Margin="2,0,2,8"
-                           Foreground="{DynamicResource TextSubBrush}"
-                           IsVisible="{Binding HasSuggestedReplies, Converter={StaticResource Bool2Vis}}"/>
-                <Border Grid.Row="1" Background="{DynamicResource AccentSoftBrush}" CornerRadius="6"
+                <Border Grid.Row="0" Background="{DynamicResource AccentSoftBrush}" CornerRadius="6"
                         Padding="8,4" Margin="0,0,0,6"
-                        IsVisible="{Binding IsEditingMessage, Converter={StaticResource Bool2Vis}}">
-                    <StackPanel Orientation="Horizontal">
+                        IsVisible="{Binding IsEditingMessage, Converter={StaticResource Bool2Vis}}"
+                        motion:UiMotion.IsEnabled="True">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                         <TextBlock Text="正在编辑已发送消息，发送后将替换该消息及其后的回复。" FontSize="11"
-                                   Foreground="{DynamicResource AccentSoftTextBrush}" VerticalAlignment="Center"/>
-                        <Button Classes="ghost" Content="取消编辑" Padding="8,2" FontSize="11" Margin="8,0,0,0"
+                                   Foreground="{DynamicResource AccentSoftTextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                        <Button Grid.Column="1" Classes="ghost compact" Content="取消编辑" Padding="8,2" FontSize="14"
                                 Command="{Binding CancelEditMessageCommand}"/>
-                    </StackPanel>
+                    </Grid>
                 </Border>
-                <Grid Grid.Row="2">
+                <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>

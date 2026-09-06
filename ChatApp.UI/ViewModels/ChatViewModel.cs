@@ -298,16 +298,40 @@ public partial class ChatViewModel : ViewModelBase
         Messages.Clear();
         SetSuggestedReplies(null);
 
+        var greetingBubble = new ChatBubbleViewModel
+        {
+            Author = MessageAuthor.Assistant,
+            Content = string.Empty,
+            Avatar = role.Avatar,
+            RoleName = role.Name,
+            IsStreaming = true
+        };
+        Messages.Add(greetingBubble);
+        IsSending = true;
+        StatusText = "正在准备问候...";
+        _cts = new CancellationTokenSource();
+        var progress = new Progress<string>(delta => greetingBubble.Content += delta);
+
         try
         {
-            var greeting = await _chat.GreetAsync(conv.Id);
-            Messages.Add(await ToBubbleAsync(greeting));
+            var greeting = await _chat.GreetAsync(conv.Id, progress, _cts.Token);
+            greetingBubble.Id = greeting.Id;
+            greetingBubble.Content = greeting.Content;
+            greetingBubble.SetSuggestedReplies(greeting);
             SetSuggestedReplies(greeting);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Greeting failed.");
-            Messages.Add(new ChatBubbleViewModel { Author = MessageAuthor.Assistant, Content = $"（无法生成问候语：{SafeError(ex)}）", Avatar = role.Avatar, RoleName = role.Name });
+            greetingBubble.Content = $"（无法生成问候语：{SafeError(ex)}）";
+        }
+        finally
+        {
+            greetingBubble.IsStreaming = false;
+            IsSending = false;
+            StatusText = string.Empty;
+            _cts.Dispose();
+            _cts = null;
         }
         UpdateMessageOperationFlags();
         RequestScrollToLatest();
@@ -379,8 +403,17 @@ public partial class ChatViewModel : ViewModelBase
             assistantBubble.Id = final.Id;
             assistantBubble.Content = final.Content;
             assistantBubble.SetAttachments(final.Attachments);
+            assistantBubble.SetSuggestedReplies(final);
             await SetCitationsAsync(assistantBubble, final);
             SetSuggestedReplies(final);
+            var refreshedConversation = _history is null
+                ? null
+                : await _history.GetConversationAsync(Conversation.Id);
+            if (refreshedConversation is not null)
+            {
+                Conversation = refreshedConversation;
+                await RefreshNarrativeHeaderAsync(refreshedConversation);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -431,6 +464,10 @@ public partial class ChatViewModel : ViewModelBase
                 persistUserMessage: true,
                 confirmSceneOpenAsync: ConfirmSceneOpenAsync,
                 confirmTimeAdvanceAsync: ConfirmTimeAdvanceAsync);
+            if (result.Presentation is not null)
+                await ApplyPresentationAsync(result.Presentation);
+            else
+                await RefreshNarrativeHeaderAsync(Conversation!);
             if (result.NavigateToConversationId is int targetConversationId)
                 await _navigation.OpenConversationAsync(targetConversationId);
         }
@@ -469,6 +506,10 @@ public partial class ChatViewModel : ViewModelBase
     {
         switch (ev)
         {
+            case ScenePresentationChanged changed:
+                ApplyPresentation(changed.Presentation);
+                break;
+
             case SpeakerStarted started:
                 SetSuggestedReplies(null);
                 if (_groupMembers.TryGetValue(started.RoleId, out var r))
@@ -498,6 +539,7 @@ public partial class ChatViewModel : ViewModelBase
                     fb.Id = finished.FinalMessage.Id;
                     fb.Content = finished.FinalMessage.Content;
                     fb.SetAttachments(finished.FinalMessage.Attachments);
+                    fb.SetSuggestedReplies(finished.FinalMessage);
                     _ = SetCitationsAsync(fb, finished.FinalMessage);
                     if (finished.FinalMessage.GetSuggestedReplyList().Count > 0)
                         _lastGroupSuggestionMessage = finished.FinalMessage;
@@ -511,6 +553,40 @@ public partial class ChatViewModel : ViewModelBase
             case TurnFinished:
                 // IsSending/StatusText are reset in SendGroupAsync's finally.
                 break;
+        }
+    }
+
+    private async Task ApplyPresentationAsync(ConversationPresentationSnapshot snapshot)
+    {
+        var refreshed = await _history.GetConversationAsync(snapshot.ConversationId);
+        if (refreshed is not null)
+        {
+            Conversation = refreshed;
+            await RefreshNarrativeHeaderAsync(refreshed);
+        }
+        ApplyPresentation(snapshot);
+    }
+
+    private void ApplyPresentation(ConversationPresentationSnapshot snapshot)
+    {
+        Title = snapshot.Title;
+        ConversationSubtitle = $"{snapshot.Participants.Count} 位成员 · " +
+            string.Join("、", snapshot.Participants.Select(participant => participant.Name));
+        if (!string.IsNullOrWhiteSpace(snapshot.Location))
+            ConversationSubtitle = $"{snapshot.Location} · {ConversationSubtitle}";
+        SceneContextText = snapshot.SceneName;
+        _groupMembers.Clear();
+        GroupMemberAvatars.Clear();
+        foreach (var participant in snapshot.Participants.OrderBy(participant => participant.DisplayOrder))
+        {
+            var role = new Role
+            {
+                Id = participant.RoleId,
+                Name = participant.Name,
+                Avatar = participant.Avatar
+            };
+            _groupMembers[role.Id] = role;
+            if (GroupMemberAvatars.Count < 4) GroupMemberAvatars.Add(role.Avatar);
         }
     }
 
@@ -652,6 +728,7 @@ public partial class ChatViewModel : ViewModelBase
             streamingBubble.SetAttachments(final.Attachments);
             await SetCitationsAsync(streamingBubble, final);
             SetSuggestedReplies(final);
+            await RefreshNarrativeHeaderAsync(Conversation);
         }
         catch (OperationCanceledException)
         {
@@ -886,6 +963,7 @@ public partial class ChatViewModel : ViewModelBase
             };
         }
         bubble.SetAttachments(m.Attachments);
+        bubble.SetSuggestedReplies(m);
         await SetCitationsAsync(bubble, m);
         return bubble;
     }

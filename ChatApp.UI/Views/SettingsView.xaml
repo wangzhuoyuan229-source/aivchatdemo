@@ -1,6 +1,7 @@
 <UserControl x:Class="ChatApp.UI.Views.SettingsView"
              xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:motion="using:ChatApp.UI.Behaviors"
              xmlns:conv="using:ChatApp.UI.Converters"
              xmlns:controls="using:ChatApp.UI.Controls"
              Background="{DynamicResource BgBrush}">
@@ -32,64 +33,64 @@
                                Margin="0,0,0,10" TextWrapping="Wrap"
                                IsVisible="{Binding StatusText, Converter={StaticResource StringToVis}}"/>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10" Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="8" Margin="0,0,0,10">
                         <CheckBox IsChecked="{Binding UseUnifiedApi}" VerticalAlignment="Center">
                             <TextBlock Text="统一 API 模式：聊天、Embedding、多模态识图共用下方同一端点和 API Key（推荐 SiliconFlow 等聚合平台）"
                                        TextWrapping="Wrap"/>
                         </CheckBox>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="小白理解：打开后，聊天、记知识、看图都用同一把钥匙和同一个地址，一次填好就行。&#10;适合你只买了一家聚合平台（如 SiliconFlow、阿里百炼）的情况。&#10;如果你的聊天用 DeepSeek，但记知识用阿里百炼、看图用别的，就要关掉，分开填。&#10;例子：只买 SiliconFlow→打开；聊天 DeepSeek + 记知识 阿里百炼→关闭。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                        <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="小白理解：打开后，聊天、记知识、看图都用同一把钥匙和同一个地址，一次填好就行。&#10;适合你只买了一家聚合平台（如 SiliconFlow、阿里百炼）的情况。&#10;如果你的聊天用 DeepSeek，但记知识用阿里百炼、看图用别的，就要关掉，分开填。&#10;例子：只买 SiliconFlow→打开；聊天 DeepSeek + 记知识 阿里百炼→关闭。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="小白理解：打开后，聊天、记知识、看图都用同一把钥匙和同一个地址，一次填好就行。&#10;适合你只买了一家聚合平台（如 SiliconFlow、阿里百炼）的情况。&#10;如果你的聊天用 DeepSeek，但记知识用阿里百炼、看图用别的，就要关掉，分开填。&#10;例子：只买 SiliconFlow→打开；聊天 DeepSeek + 记知识 阿里百炼→关闭。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                        <Button Classes="ghost" Content="应用推荐三路独立配置" Command="{Binding ApplyRecommendedIndependentPresetCommand}"
-                                VerticalAlignment="Center" Padding="10,4"/>
-                    </StackPanel>
+                        <Button Grid.Row="1" Grid.ColumnSpan="2" Classes="ghost" Content="应用推荐三路独立配置" Command="{Binding ApplyRecommendedIndependentPresetCommand}"
+                                HorizontalAlignment="Left" VerticalAlignment="Center" Padding="10,4"/>
+                    </Grid>
 
-                    <StackPanel IsVisible="{Binding UseUnifiedApi}" Margin="0,0,0,12">
-                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,0,2">
-                            <TextBlock Text="统一 API 预设" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                            <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="统一模式下无需单独选模型，选一个预设即可一键填好对话/向量/视觉三模型。&#10;• SiliconFlow（推荐）：DeepSeek-V4-Flash + Qwen3-Embedding-0.6B + Qwen3-VL-8B&#10;• 阿里云百炼：qwen-plus + text-embedding-v4 + qwen3-vl-flash&#10;• OpenAI：gpt-4o-mini + text-embedding-3-small&#10;选自定义可单独手填模型。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <StackPanel IsVisible="{Binding UseUnifiedApi}" motion:UiMotion.IsEnabled="True" Margin="0,0,0,12">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="0,0,0,2">
+                            <TextBlock Text="统一 API 预设" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="统一模式下无需单独选模型，选一个预设即可一键填好对话/向量/视觉三模型。&#10;• SiliconFlow（推荐）：DeepSeek-V4-Flash + Qwen3-Embedding-0.6B + Qwen3-VL-8B&#10;• 阿里云百炼：qwen-plus + text-embedding-v4 + qwen3-vl-flash&#10;• OpenAI：gpt-4o-mini + text-embedding-3-small&#10;选自定义可单独手填模型。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="统一模式下无需单独选模型，选一个预设即可一键填好对话/向量/视觉三模型。&#10;• SiliconFlow（推荐）：DeepSeek-V4-Flash + Qwen3-Embedding-0.6B + Qwen3-VL-8B&#10;• 阿里云百炼：qwen-plus + text-embedding-v4 + qwen3-vl-flash&#10;• OpenAI：gpt-4o-mini + text-embedding-3-small&#10;选自定义可单独手填模型。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                        </StackPanel>
+                        </Grid>
                         <ComboBox ItemsSource="{Binding UnifiedPresetOptions}" SelectedItem="{Binding UnifiedPresetName}" Margin="0,4,0,0"/>
                         <TextBlock Text="统一模式下对话/向量/视觉模型由预设自动填充，无需单独选择；自定义预设除外。" FontSize="11" Foreground="{DynamicResource AccentBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,0,2">
-                        <TextBlock Text="远程 API Base URL（仅 HTTPS）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="就是 AI 公司的服务器网址。&#10;小白不用手打，直接在下拉框选：DeepSeek / OpenAI / SiliconFlow / 阿里百炼。&#10;只支持 https 开头的远程地址，不能填本地或 http。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="0,0,0,2">
+                            <TextBlock Text="远程 API Base URL（仅 HTTPS）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                         <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="就是 AI 公司的服务器网址。&#10;小白不用手打，直接在下拉框选：DeepSeek / OpenAI / SiliconFlow / 阿里百炼。&#10;只支持 https 开头的远程地址，不能填本地或 http。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="就是 AI 公司的服务器网址。&#10;小白不用手打，直接在下拉框选：DeepSeek / OpenAI / SiliconFlow / 阿里百炼。&#10;只支持 https 开头的远程地址，不能填本地或 http。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                    </StackPanel>
+                     </Grid>
                     <ComboBox ItemsSource="{Binding PresetEndpoints}" Text="{Binding ApiBaseUrl}"
                               IsEditable="True" Margin="0,4,0,12"/>
 
-                    <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,0,2">
-                        <TextBlock Text="API Key" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="相当于你在 AI 平台的密码。&#10;去官网注册后会给你一串 sk- 开头的字符，复制粘贴到这里。&#10;只保存在你自己电脑上，不会上传，也不会显示给别人。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="0,0,0,2">
+                            <TextBlock Text="API Key" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                         <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="相当于你在 AI 平台的密码。&#10;去官网注册后会给你一串 sk- 开头的字符，复制粘贴到这里。&#10;只保存在你自己电脑上，不会上传，也不会显示给别人。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="相当于你在 AI 平台的密码。&#10;去官网注册后会给你一串 sk- 开头的字符，复制粘贴到这里。&#10;只保存在你自己电脑上，不会上传，也不会显示给别人。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                    </StackPanel>
+                     </Grid>
                     <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,4">
                         <controls:SecretTextBox Grid.Column="0" Text="{Binding ApiKeyDisplay}"/>
                         <Button Grid.Column="1" Classes="ghost" Content="更换 Key" Margin="8,0,0,0"
@@ -107,32 +108,32 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="聊天模型" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="决定陪你聊天的 AI 有多聪明。&#10;不确定就用推荐的 DeepSeek-V4-Flash（又快又便宜，模型 ID 会按服务商区分）。&#10;也可以下拉选 gpt-4o-mini、qwen-plus 等，选了就能直接用。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="聊天模型" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="决定陪你聊天的 AI 有多聪明。&#10;不确定就用推荐的 DeepSeek-V4-Flash（又快又便宜，模型 ID 会按服务商区分）。&#10;也可以下拉选 gpt-4o-mini、qwen-plus 等，选了就能直接用。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="决定陪你聊天的 AI 有多聪明。&#10;不确定就用推荐的 DeepSeek-V4-Flash（又快又便宜，模型 ID 会按服务商区分）。&#10;也可以下拉选 gpt-4o-mini、qwen-plus 等，选了就能直接用。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <ComboBox ItemsSource="{Binding CommonChatModels}" Text="{Binding ChatModel}"
                                       IsEditable="True" Margin="0,4,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="Embedding 模型" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="帮 AI‘记知识’的专用模型，把你的文档变成它能搜索的记忆。&#10;小白不用单独纠结这个名字，跟着下面的‘Embedding 服务预设’选就行，它会自动填好。&#10;例如选‘阿里云百炼’会自动填 text-embedding-v4。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="Embedding 模型" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="帮 AI‘记知识’的专用模型，把你的文档变成它能搜索的记忆。&#10;小白不用单独纠结这个名字，跟着下面的‘Embedding 服务预设’选就行，它会自动填好。&#10;例如选‘阿里云百炼’会自动填 text-embedding-v4。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="帮 AI‘记知识’的专用模型，把你的文档变成它能搜索的记忆。&#10;小白不用单独纠结这个名字，跟着下面的‘Embedding 服务预设’选就行，它会自动填好。&#10;例如选‘阿里云百炼’会自动填 text-embedding-v4。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <ComboBox ItemsSource="{Binding CommonEmbeddingModels}" Text="{Binding EmbeddingModel}"
                                       IsEditable="True" Margin="0,4,0,0"/>
                         </StackPanel>
@@ -141,48 +142,48 @@
                                FontSize="11" Foreground="{DynamicResource TextSubBrush}"
                                Margin="0,12,0,0" TextWrapping="Wrap"
                                IsVisible="{Binding UseUnifiedApi}"/>
-                    <StackPanel IsVisible="{Binding !UseUnifiedApi}">
-                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,12,0,0">
-                            <TextBlock Text="Embedding 服务预设" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                            <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="一键帮你填好‘记知识’那一套。&#10;小白直接选：&#10;• 阿里云百炼（推荐，国内快）&#10;• SiliconFlow&#10;• OpenAI&#10;选完会自动填地址和模型，你只需再填对应的密码。&#10;选‘未配置’就是暂时不用知识库记忆。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <StackPanel IsVisible="{Binding !UseUnifiedApi}" motion:UiMotion.IsEnabled="True">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="0,12,0,0">
+                            <TextBlock Text="Embedding 服务预设" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="一键帮你填好‘记知识’那一套。&#10;小白直接选：&#10;• 阿里云百炼（推荐，国内快）&#10;• SiliconFlow&#10;• OpenAI&#10;选完会自动填地址和模型，你只需再填对应的密码。&#10;选‘未配置’就是暂时不用知识库记忆。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="一键帮你填好‘记知识’那一套。&#10;小白直接选：&#10;• 阿里云百炼（推荐，国内快）&#10;• SiliconFlow&#10;• OpenAI&#10;选完会自动填地址和模型，你只需再填对应的密码。&#10;选‘未配置’就是暂时不用知识库记忆。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                        </StackPanel>
+                        </Grid>
                         <ComboBox ItemsSource="{Binding EmbeddingProviderPresets}"
                                   SelectedItem="{Binding EmbeddingProviderPreset}"
                                   Margin="0,4,0,0"/>
                         <TextBlock Text="选择“阿里云百炼”会自动使用 text-embedding-v4；请在下方填写百炼 API Key。"
                                    FontSize="11" Foreground="{DynamicResource TextSubBrush}"
                                    Margin="0,6,0,0" TextWrapping="Wrap"/>
-                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,12,0,0">
-                            <TextBlock Text="独立 Embedding API Base URL（可选）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                            <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="专门用来‘记知识’的服务器地址。&#10;如果打开了‘统一模式’，这里可留空，会自动用上面的主地址。&#10;只有当聊天和记知识是两家不同公司时才需要单独填，比如聊天用 DeepSeek（它不提供记知识），就要在这里填百炼或 SiliconFlow 的地址。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="0,12,0,0">
+                            <TextBlock Text="独立 Embedding API Base URL（可选）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="专门用来‘记知识’的服务器地址。&#10;如果打开了‘统一模式’，这里可留空，会自动用上面的主地址。&#10;只有当聊天和记知识是两家不同公司时才需要单独填，比如聊天用 DeepSeek（它不提供记知识），就要在这里填百炼或 SiliconFlow 的地址。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="专门用来‘记知识’的服务器地址。&#10;如果打开了‘统一模式’，这里可留空，会自动用上面的主地址。&#10;只有当聊天和记知识是两家不同公司时才需要单独填，比如聊天用 DeepSeek（它不提供记知识），就要在这里填百炼或 SiliconFlow 的地址。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                        </StackPanel>
+                        </Grid>
                         <ComboBox ItemsSource="{Binding PresetEndpoints}" Text="{Binding EmbeddingApiBaseUrl}"
                                   IsEditable="True" Margin="0,4,0,8"/>
-                        <StackPanel Orientation="Horizontal" Spacing="4">
-                            <TextBlock Text="独立 Embedding API Key（可选）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                            <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="专门用来‘记知识’的密码。&#10;统一模式下可留空，共用主密码；分开买的服务就各自填各自的密码。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                            <TextBlock Text="独立 Embedding API Key（可选）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="专门用来‘记知识’的密码。&#10;统一模式下可留空，共用主密码；分开买的服务就各自填各自的密码。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="专门用来‘记知识’的密码。&#10;统一模式下可留空，共用主密码；分开买的服务就各自填各自的密码。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                        </StackPanel>
+                        </Grid>
                         <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,0">
                             <controls:SecretTextBox Grid.Column="0" Text="{Binding EmbeddingApiKeyDisplay}"/>
                             <Button Grid.Column="1" Classes="ghost" Content="更换 Key" Margin="8,0,0,0"
@@ -197,14 +198,14 @@
                     <TextBlock Text="默认推荐 DeepSeek V4 Flash。仅允许远程 HTTPS、OpenAI 兼容 API；localhost、私有地址和本地模型会被拒绝。"
                                FontSize="11" Foreground="{DynamicResource TextSubBrush}" Margin="0,12,0,0" TextWrapping="Wrap"/>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0" Spacing="10">
-                        <Button Content="测试聊天连接" Command="{Binding TestChatConnectionCommand}"
+                    <WrapPanel Orientation="Horizontal" Margin="0,14,0,0">
+                        <Button Margin="0,0,10,4" Content="测试聊天连接" Command="{Binding TestChatConnectionCommand}"
                                 IsEnabled="{Binding !IsTestingChat}"/>
-                        <Button Content="测试 Embedding 连接" Command="{Binding TestEmbeddingConnectionCommand}"
+                        <Button Margin="0,0,10,4" Content="测试 Embedding 连接" Command="{Binding TestEmbeddingConnectionCommand}"
                                 IsEnabled="{Binding !IsTestingEmbedding}"/>
                         <TextBlock Text="{Binding ChatTestStatus}" VerticalAlignment="Center" FontSize="11"
                                    Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"/>
-                    </StackPanel>
+                    </WrapPanel>
                     <TextBlock Text="{Binding EmbeddingTestStatus}" FontSize="11" Margin="0,6,0,0"
                                Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"/>
                 </StackPanel>
@@ -226,62 +227,62 @@
                             <ColumnDefinition Width="16"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="2" IsVisible="{Binding !UseUnifiedApi}">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="服务预设" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="一键填好‘看图’的地址和模型。&#10;小白选：&#10;• 阿里云百炼（推荐，识图准）&#10;• 智谱、火山方舟、SiliconFlow&#10;切换时不会清空你已填的密码。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                        <StackPanel Grid.Column="2" IsVisible="{Binding !UseUnifiedApi}" motion:UiMotion.IsEnabled="True">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="服务预设" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="一键填好‘看图’的地址和模型。&#10;小白选：&#10;• 阿里云百炼（推荐，识图准）&#10;• 智谱、火山方舟、SiliconFlow&#10;切换时不会清空你已填的密码。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="一键填好‘看图’的地址和模型。&#10;小白选：&#10;• 阿里云百炼（推荐，识图准）&#10;• 智谱、火山方舟、SiliconFlow&#10;切换时不会清空你已填的密码。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <ComboBox ItemsSource="{Binding VisionProviderPresetOptions}"
                                       SelectedItem="{Binding VisionProviderPresetName}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="0">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="协议" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="和‘看图’服务打交道的方式。&#10;一般选 ChatCompletions 就行（兼容 OpenAI）；如果平台文档说用 Responses 再切换。&#10;小白跟着预设自动选的走，无需手动改。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="协议" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="和‘看图’服务打交道的方式。&#10;一般选 ChatCompletions 就行（兼容 OpenAI）；如果平台文档说用 Responses 再切换。&#10;小白跟着预设自动选的走，无需手动改。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="和‘看图’服务打交道的方式。&#10;一般选 ChatCompletions 就行（兼容 OpenAI）；如果平台文档说用 Responses 再切换。&#10;小白跟着预设自动选的走，无需手动改。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <ComboBox ItemsSource="{Binding VisionProtocolOptions}"
                                       SelectedItem="{Binding VisionProtocol}" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Grid>
 
-                    <StackPanel IsVisible="{Binding !UseUnifiedApi}">
-                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,12,0,0">
-                            <TextBlock Text="多模态 API Base URL（仅 HTTPS）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                            <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="‘看图’服务的服务器地址。&#10;统一模式下可留空；独立模式下，去识图平台官网复制 https 地址粘过来。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <StackPanel IsVisible="{Binding !UseUnifiedApi}" motion:UiMotion.IsEnabled="True">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="0,12,0,0">
+                            <TextBlock Text="多模态 API Base URL（仅 HTTPS）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="‘看图’服务的服务器地址。&#10;统一模式下可留空；独立模式下，去识图平台官网复制 https 地址粘过来。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="‘看图’服务的服务器地址。&#10;统一模式下可留空；独立模式下，去识图平台官网复制 https 地址粘过来。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                        </StackPanel>
+                        </Grid>
                         <TextBox Text="{Binding VisionApiBaseUrl}" Margin="0,4,0,0"/>
-                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,12,0,0">
-                            <TextBlock Text="多模态 API Key" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                            <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="‘看图’服务的密码，去对应平台官网申请。&#10;统一模式下可留空，共用主密码。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="0,12,0,0">
+                            <TextBlock Text="多模态 API Key" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="‘看图’服务的密码，去对应平台官网申请。&#10;统一模式下可留空，共用主密码。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="‘看图’服务的密码，去对应平台官网申请。&#10;统一模式下可留空，共用主密码。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                        </StackPanel>
+                        </Grid>
                         <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,0">
                             <controls:SecretTextBox Grid.Column="0" Text="{Binding VisionApiKeyDisplay}"/>
                             <Button Grid.Column="1" Classes="ghost" Content="更换 Key" Margin="8,0,0,0"
@@ -290,17 +291,17 @@
                                     Command="{Binding ClearVisionApiKeyCommand}"/>
                         </Grid>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,12,0,0" IsEnabled="{Binding AreIndividualModelsEnabled}">
-                        <TextBlock Text="视觉模型或 Endpoint ID" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="具体用哪个‘眼睛’来看图。&#10;例如：&#10;• 百炼填 qwen3-vl-plus&#10;• 智谱填 glm-4.6v&#10;• 火山方舟填控制台的 Endpoint ID（如 ep-xxxx）&#10;不在列表里的也能手打。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="0,12,0,0" IsEnabled="{Binding AreIndividualModelsEnabled}">
+                        <TextBlock Text="视觉模型或 Endpoint ID" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                        <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="具体用哪个‘眼睛’来看图。&#10;例如：&#10;• 百炼填 qwen3-vl-plus&#10;• 智谱填 glm-4.6v&#10;• 火山方舟填控制台的 Endpoint ID（如 ep-xxxx）&#10;不在列表里的也能手打。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="具体用哪个‘眼睛’来看图。&#10;例如：&#10;• 百炼填 qwen3-vl-plus&#10;• 智谱填 glm-4.6v&#10;• 火山方舟填控制台的 Endpoint ID（如 ep-xxxx）&#10;不在列表里的也能手打。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                    </StackPanel>
+                    </Grid>
                     <TextBox Text="{Binding VisionModel}" Margin="0,4,0,0" IsEnabled="{Binding AreIndividualModelsEnabled}"/>
                     <TextBlock Text="百炼可换 qwen3-vl-plus，智谱可换 glm-4.6v；方舟也可填写控制台 Endpoint ID。SiliconFlow 模型可能上下架，字段始终可编辑。"
                                FontSize="11" Foreground="{DynamicResource TextSubBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
@@ -312,40 +313,40 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="单次超时（秒）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="看一张图最多等多久。默认 90 秒。&#10;网速慢或图片大可调到 120，大部分人不用改。填 10~600 之间的数字。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="单次超时（秒）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="看一张图最多等多久。默认 90 秒。&#10;网速慢或图片大可调到 120，大部分人不用改。填 10~600 之间的数字。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="看一张图最多等多久。默认 90 秒。&#10;网速慢或图片大可调到 120，大部分人不用改。填 10~600 之间的数字。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding VisionTimeoutSeconds}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="导入并发（1–3）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="一次同时让几张图一起去‘看图’。&#10;1 = 最稳但慢；3 = 最快但更费流量。&#10;家用网络建议 1 或 2。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="导入并发（1–3）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="一次同时让几张图一起去‘看图’。&#10;1 = 最稳但慢；3 = 最快但更费流量。&#10;家用网络建议 1 或 2。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="一次同时让几张图一起去‘看图’。&#10;1 = 最稳但慢；3 = 最快但更费流量。&#10;家用网络建议 1 或 2。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding VisionMaxConcurrency}" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Grid>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0" Spacing="10">
-                        <Button Content="测试多模态连接" Command="{Binding TestVisionConnectionCommand}"/>
+                    <WrapPanel Orientation="Horizontal" Margin="0,14,0,0">
+                        <Button Margin="0,0,10,4" Content="测试多模态连接" Command="{Binding TestVisionConnectionCommand}"/>
                         <TextBlock Text="{Binding VisionTestStatus}" VerticalAlignment="Center" FontSize="11"
                                    Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"/>
-                    </StackPanel>
+                    </WrapPanel>
                     <TextBlock Text="切换预设会填充协议、地址和推荐模型，但不会覆盖已输入的 API Key。"
                                FontSize="11" Foreground="{DynamicResource TextSubBrush}" Margin="0,8,0,0" TextWrapping="Wrap"/>
                 </StackPanel>
@@ -356,44 +357,44 @@
                 <StackPanel>
                     <TextBlock Text="记忆与知识库" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,10"/>
 
-                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
-                        <CheckBox Content="启用共享长期记忆（RAG 召回历史）" IsChecked="{Binding EnableLongTermMemory}" VerticalAlignment="Center"/>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="打开后，所有角色共享相关的过往记忆，每条记忆会标明来源角色。&#10;比如你告诉林溪‘我叫小明’，其他角色也可能在相关话题中回忆起来。&#10;关闭则不召回长期记忆。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="0,4,0,0">
+                        <CheckBox IsChecked="{Binding EnableLongTermMemory}" VerticalAlignment="Center"><TextBlock Text="启用共享长期记忆（RAG 召回历史）" TextWrapping="Wrap"/></CheckBox>
+                        <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="打开后，所有角色共享相关的过往记忆，每条记忆会标明来源角色。&#10;比如你告诉林溪‘我叫小明’，其他角色也可能在相关话题中回忆起来。&#10;关闭则不召回长期记忆。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="打开后，所有角色共享相关的过往记忆，每条记忆会标明来源角色。&#10;比如你告诉林溪‘我叫小明’，其他角色也可能在相关话题中回忆起来。&#10;关闭则不召回长期记忆。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
-                        <CheckBox Content="启用知识库检索" IsChecked="{Binding EnableKnowledgeBase}" VerticalAlignment="Center"/>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="打开后，AI 回答时会先去你上传的资料里找答案（角色设定、世界观等）。&#10;适合角色扮演时让 AI 严格按人设说话。&#10;关闭则只靠模型瞎猜，容易串人设。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="0,4,0,0">
+                        <CheckBox IsChecked="{Binding EnableKnowledgeBase}" VerticalAlignment="Center"><TextBlock Text="启用知识库检索" TextWrapping="Wrap"/></CheckBox>
+                        <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="打开后，AI 回答时会先去你上传的资料里找答案（角色设定、世界观等）。&#10;适合角色扮演时让 AI 严格按人设说话。&#10;关闭则只靠模型瞎猜，容易串人设。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="打开后，AI 回答时会先去你上传的资料里找答案（角色设定、世界观等）。&#10;适合角色扮演时让 AI 严格按人设说话。&#10;关闭则只靠模型瞎猜，容易串人设。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
-                        <CheckBox Content="启用长对话摘要压缩（超出窗口的早期消息折叠为 LLM 摘要，失败时回退截断）" IsChecked="{Binding EnableContextSummarization}" VerticalAlignment="Center"/>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="聊很长后，早期消息会被 AI 自动总结成一段摘要，而不是直接删掉。&#10;好处是超长聊天也不‘失忆’，总结失败会自动变成截断。&#10;一般建议打开。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="0,4,0,0">
+                        <CheckBox IsChecked="{Binding EnableContextSummarization}" VerticalAlignment="Center"><TextBlock Text="启用长对话摘要压缩（超出窗口的早期消息折叠为 LLM 摘要，失败时回退截断）" TextWrapping="Wrap"/></CheckBox>
+                        <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="聊很长后，早期消息会被 AI 自动总结成一段摘要，而不是直接删掉。&#10;好处是超长聊天也不‘失忆’，总结失败会自动变成截断。&#10;一般建议打开。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="聊很长后，早期消息会被 AI 自动总结成一段摘要，而不是直接删掉。&#10;好处是超长聊天也不‘失忆’，总结失败会自动变成截断。&#10;一般建议打开。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                    </StackPanel>
+                    </Grid>
                     <StackPanel Orientation="Horizontal" Margin="4,6,0,0" Spacing="4">
                         <TextBlock Text="摘要保留最近消息数：" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
                         <TextBox Text="{Binding ContextSummaryKeepRecent}" Width="60" Margin="6,0,0,0"/>
                         <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="做总结时，最新多少条保持原样不总结。&#10;比如填 10，就是最近 10 句原样保留，更早的才被总结。&#10;数字越大越记得细节但更费 Token，建议 10 左右，小白别改。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="做总结时，最新多少条保持原样不总结。&#10;比如填 10，就是最近 10 句原样保留，更早的才被总结。&#10;数字越大越记得细节但更费 Token，建议 10 左右，小白别改。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
@@ -411,59 +412,59 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="上下文窗口" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="AI 每次回答能‘看到’的最近消息条数。&#10;20 表示看最近 20 句，越大越懂前文但越慢越贵。&#10;4~200 可调，小白用 20 就好。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="上下文窗口" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="AI 每次回答能‘看到’的最近消息条数。&#10;20 表示看最近 20 句，越大越懂前文但越慢越贵。&#10;4~200 可调，小白用 20 就好。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="AI 每次回答能‘看到’的最近消息条数。&#10;20 表示看最近 20 句，越大越懂前文但越慢越贵。&#10;4~200 可调，小白用 20 就好。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding ContextWindowSize}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="记忆召回 Top-K" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="去回忆过往对话时，一次最多找回几条相关记忆。&#10;填 5 就是找最相关的 5 段。&#10;越大记得越多但可能混入不相关的，1~50，小白用 5。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="记忆召回 Top-K" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="去回忆过往对话时，一次最多找回几条相关记忆。&#10;填 5 就是找最相关的 5 段。&#10;越大记得越多但可能混入不相关的，1~50，小白用 5。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="去回忆过往对话时，一次最多找回几条相关记忆。&#10;填 5 就是找最相关的 5 段。&#10;越大记得越多但可能混入不相关的，1~50，小白用 5。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding MemoryTopK}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="4">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="知识召回 Top-K" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="去翻你的知识库时，一次最多翻几段资料。&#10;填 5 就是找最匹配的 5 段。&#10;资料多可调大，一般 5 够用。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="知识召回 Top-K" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="去翻你的知识库时，一次最多翻几段资料。&#10;填 5 就是找最匹配的 5 段。&#10;资料多可调大，一般 5 够用。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="去翻你的知识库时，一次最多翻几段资料。&#10;填 5 就是找最匹配的 5 段。&#10;资料多可调大，一般 5 够用。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding KnowledgeTopK}" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,12,0,0">
-                        <TextBlock Text="记忆生成间隔（固定每 3 轮）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="一轮是一次用户输入及其触发的全部角色回复。&#10;每完成 3 轮生成 1 条不超过 50 字的场景记忆。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="0,12,0,0">
+                        <TextBlock Text="记忆生成间隔（固定每 3 轮）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                        <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="一轮是一次用户输入及其触发的全部角色回复。&#10;每完成 3 轮生成 1 条不超过 50 字的场景记忆。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="一轮是一次用户输入及其触发的全部角色回复。&#10;每完成 3 轮生成 1 条不超过 50 字的场景记忆。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                    </StackPanel>
+                    </Grid>
                     <TextBox Text="{Binding MemoryBatchSize}" Width="120" HorizontalAlignment="Left" IsReadOnly="True"/>
 
                     <Grid Margin="0,12,0,0">
@@ -475,45 +476,45 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="知识最低相似度" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="资料和你的问题有多像，才算‘有用’。&#10;0 表示什么都算有用，1 表示必须一模一样。&#10;默认 0.35，调高更严格（只用非常像的资料），调低更宽松但可能瞎用。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="知识最低相似度" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="资料和你的问题有多像，才算‘有用’。&#10;0 表示什么都算有用，1 表示必须一模一样。&#10;默认 0.35，调高更严格（只用非常像的资料），调低更宽松但可能瞎用。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="资料和你的问题有多像，才算‘有用’。&#10;0 表示什么都算有用，1 表示必须一模一样。&#10;默认 0.35，调高更严格（只用非常像的资料），调低更宽松但可能瞎用。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding KnowledgeMinScore}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="知识上下文字数" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="找到了资料后，实际喂给 AI 看多少字。&#10;6000 字就是把匹配段落前后共 6000 字给 AI 参考。&#10;太大更全但更贵，200~50000，小白 6000。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="知识上下文字数" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="找到了资料后，实际喂给 AI 看多少字。&#10;6000 字就是把匹配段落前后共 6000 字给 AI 参考。&#10;太大更全但更贵，200~50000，小白 6000。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="找到了资料后，实际喂给 AI 看多少字。&#10;6000 字就是把匹配段落前后共 6000 字给 AI 参考。&#10;太大更全但更贵，200~50000，小白 6000。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding KnowledgeContextCharBudget}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="4">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="相邻分块半径" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="找到某段资料后，是否顺带把它的前后邻居也一起给 AI。&#10;0 = 只给命中的那一段，1 = 再多带前后各 1 段。&#10;想让 AI 看得更完整就调大，默认 1。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="相邻分块半径" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="找到某段资料后，是否顺带把它的前后邻居也一起给 AI。&#10;0 = 只给命中的那一段，1 = 再多带前后各 1 段。&#10;想让 AI 看得更完整就调大，默认 1。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="找到某段资料后，是否顺带把它的前后邻居也一起给 AI。&#10;0 = 只给命中的那一段，1 = 再多带前后各 1 段。&#10;想让 AI 看得更完整就调大，默认 1。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding KnowledgeNeighborRadius}" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Grid>
@@ -524,46 +525,46 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="图片召回 Top-K" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="专门针对你上传的图片，一次最多找回几张相关图。&#10;比如聊天时需要配图，AI 会找最相关的几张。&#10;一般 5 够用。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="图片召回 Top-K" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="专门针对你上传的图片，一次最多找回几张相关图。&#10;比如聊天时需要配图，AI 会找最相关的几张。&#10;一般 5 够用。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="专门针对你上传的图片，一次最多找回几张相关图。&#10;比如聊天时需要配图，AI 会找最相关的几张。&#10;一般 5 够用。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding KnowledgeImageTopK}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="图片最低相似度" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="图片和对话内容的匹配门槛。&#10;原理同‘知识最低相似度’，调高则只有非常相关的图才会被选中。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="图片最低相似度" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="图片和对话内容的匹配门槛。&#10;原理同‘知识最低相似度’，调高则只有非常相关的图才会被选中。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="图片和对话内容的匹配门槛。&#10;原理同‘知识最低相似度’，调高则只有非常相关的图才会被选中。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding KnowledgeImageMinScore}" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Grid>
-                    <StackPanel Margin="0,12,0,0" Width="220" HorizontalAlignment="Left">
-                        <StackPanel Orientation="Horizontal" Spacing="4">
-                            <TextBlock Text="对话温度（0–2，默认 0.65）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                            <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="AI 的‘想象力’旋钮。&#10;0 = 最守规矩，只按设定说话；2 = 最放飞，创意多但容易胡说。&#10;角色扮演建议 0.6~0.85，默认 0.65。&#10;想更稳重调低，想更活泼调高。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <StackPanel Margin="0,12,0,0" Width="280" HorizontalAlignment="Left">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                            <TextBlock Text="对话温度（0–2，默认 0.65）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="AI 的‘想象力’旋钮。&#10;0 = 最守规矩，只按设定说话；2 = 最放飞，创意多但容易胡说。&#10;角色扮演建议 0.6~0.85，默认 0.65。&#10;想更稳重调低，想更活泼调高。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="AI 的‘想象力’旋钮。&#10;0 = 最守规矩，只按设定说话；2 = 最放飞，创意多但容易胡说。&#10;角色扮演建议 0.6~0.85，默认 0.65。&#10;想更稳重调低，想更活泼调高。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                        </StackPanel>
+                        </Grid>
                         <TextBox Text="{Binding ChatTemperature}" Margin="0,4,0,0"/>
                     </StackPanel>
                     <Grid Margin="0,12,0,0">
@@ -573,47 +574,47 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="回复长度风格" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="沉浸式：每轮通常 6—10 段、约 550—1000 字，适合深度角色扮演。&#10;简洁：每轮通常 2—4 段、约 150—350 字，首 token 和总时长更短。&#10;两种模式都不会删除场景、记忆和知识库能力。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                    <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="回复长度风格" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="沉浸式：每轮通常 6—10 段、约 550—1000 字，适合深度角色扮演。&#10;简洁：每轮通常 2—4 段、约 150—350 字，首 token 和总时长更短。&#10;两种模式都不会删除场景、记忆和知识库能力。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                    <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                     <Button.Flyout>
                                         <Flyout Placement="Right">
                                             <TextBlock Text="沉浸式：每轮通常 6—10 段、约 550—1000 字，适合深度角色扮演。&#10;简洁：每轮通常 2—4 段、约 150—350 字，首 token 和总时长更短。&#10;两种模式都不会删除场景、记忆和知识库能力。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                         </Flyout>
                                     </Button.Flyout>
                                 </Button>
-                            </StackPanel>
+                            </Grid>
                             <ComboBox ItemsSource="{Binding ResponseStyleOptions}" SelectedItem="{Binding ResponseStyleName}"
                                       Margin="0,4,0,0" Width="200" HorizontalAlignment="Left"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="思考强度" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="主角色扮演模型回复前思考多久。&#10;高：质量最稳，首 token 可能较慢（默认）。&#10;中/低：更快，剧情复杂时细节可能减少。&#10;关闭：只适合简单问答或想最快出字。&#10;场景导演、选角和记忆摘要始终使用低思考模式，不受此设置影响。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                    <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="思考强度" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="主角色扮演模型回复前思考多久。&#10;高：质量最稳，首 token 可能较慢（默认）。&#10;中/低：更快，剧情复杂时细节可能减少。&#10;关闭：只适合简单问答或想最快出字。&#10;场景导演、选角和记忆摘要始终使用低思考模式，不受此设置影响。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                    <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                     <Button.Flyout>
                                         <Flyout Placement="Right">
                                             <TextBlock Text="主角色扮演模型回复前思考多久。&#10;高：质量最稳，首 token 可能较慢（默认）。&#10;中/低：更快，剧情复杂时细节可能减少。&#10;关闭：只适合简单问答或想最快出字。&#10;场景导演、选角和记忆摘要始终使用低思考模式，不受此设置影响。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                         </Flyout>
                                     </Button.Flyout>
                                 </Button>
-                            </StackPanel>
+                            </Grid>
                             <ComboBox ItemsSource="{Binding ThinkingEffortOptions}" SelectedItem="{Binding ThinkingEffortName}"
                                       Margin="0,4,0,0" Width="200" HorizontalAlignment="Left"/>
                         </StackPanel>
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,12,0,0">
-                        <CheckBox Content="简单回复自动降低思考（实验）" IsChecked="{Binding AutoReduceThinkingForShortInput}" VerticalAlignment="Center"/>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="打开后，当你只回复“好、继续、知道了”这类很短的话，AI 会临时用低思考模式，出字更快。&#10;复杂剧情、有知识命中或场景转换时仍用你设置的思考强度。&#10;实验功能，默认关闭。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                            <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="0,12,0,0">
+                        <CheckBox IsChecked="{Binding AutoReduceThinkingForShortInput}" VerticalAlignment="Center"><TextBlock Text="简单回复自动降低思考（实验）" TextWrapping="Wrap"/></CheckBox>
+                        <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="打开后，当你只回复“好、继续、知道了”这类很短的话，AI 会临时用低思考模式，出字更快。&#10;复杂剧情、有知识命中或场景转换时仍用你设置的思考强度。&#10;实验功能，默认关闭。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                            <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                             <Button.Flyout>
                                 <Flyout Placement="Right">
                                     <TextBlock Text="打开后，当你只回复“好、继续、知道了”这类很短的话，AI 会临时用低思考模式，出字更快。&#10;复杂剧情、有知识命中或场景转换时仍用你设置的思考强度。&#10;实验功能，默认关闭。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                 </Flyout>
                             </Button.Flyout>
                         </Button>
-                    </StackPanel>
+                    </Grid>
                     <TextBlock Text="严格模式：未命中角色绑定资料时，涉及客观设定的问题会要求角色承认无法确认。"
                                FontSize="11" Foreground="{DynamicResource TextSubBrush}" Margin="0,10,0,0" TextWrapping="Wrap"/>
                 </StackPanel>
@@ -631,47 +632,47 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="发言模式" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="群聊时谁决定下一个说话的人：&#10;• 轮询制：所有人按顺序一个个来（最公平）&#10;• 混合式：AI 导演挑几个人说（最智能，推荐）" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="发言模式" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="群聊时谁决定下一个说话的人：&#10;• 轮询制：所有人按顺序一个个来（最公平）&#10;• 混合式：AI 导演挑几个人说（最智能，推荐）" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="群聊时谁决定下一个说话的人：&#10;• 轮询制：所有人按顺序一个个来（最公平）&#10;• 混合式：AI 导演挑几个人说（最智能，推荐）" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <ComboBox ItemsSource="{Binding GroupChatModeOptions}" SelectedItem="{Binding GroupChatMode}"
                                       Margin="0,4,0,0" Width="200" HorizontalAlignment="Left"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <TextBlock Text="每轮发言人数（Hybrid）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"/>
-                                <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="只有‘混合式’下才有用：每轮让几个人发言。&#10;比如填 2，就是每轮挑 2 个角色回你。&#10;人多时填 2~3 更热闹，人少填 1。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                <TextBlock Text="每轮发言人数（Hybrid）" FontSize="12" Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="只有‘混合式’下才有用：每轮让几个人发言。&#10;比如填 2，就是每轮挑 2 个角色回你。&#10;人多时填 2~3 更热闹，人少填 1。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="只有‘混合式’下才有用：每轮让几个人发言。&#10;比如填 2，就是每轮挑 2 个角色回你。&#10;人多时填 2~3 更热闹，人少填 1。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            </StackPanel>
+                            </Grid>
                             <TextBox Text="{Binding MaxSpeakersPerTurn}" Width="80" HorizontalAlignment="Left" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Grid>
 
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <CheckBox Content="允许角色之间互相回应/反驳" IsChecked="{Binding RespondToOtherAgents}" VerticalAlignment="Center"/>
-                        <Button Classes="help" VerticalAlignment="Center" ToolTip.Tip="打开后，群聊里角色们会互相接话、吵架、打圆场。&#10;关闭则它们只会各自回你，不会理别的角色。&#10;想看角色间互动就打开。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
-                                <TextBlock Text="?" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                        <CheckBox IsChecked="{Binding RespondToOtherAgents}" VerticalAlignment="Center"><TextBlock Text="允许角色之间互相回应/反驳" TextWrapping="Wrap"/></CheckBox>
+                        <Button Grid.Column="1" Classes="help" VerticalAlignment="Center" ToolTip.Tip="打开后，群聊里角色们会互相接话、吵架、打圆场。&#10;关闭则它们只会各自回你，不会理别的角色。&#10;想看角色间互动就打开。" ToolTip.Placement="Right" ToolTip.ShowDelay="0">
+                                <TextBlock Text="?" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSubBrush}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
                                         <TextBlock Text="打开后，群聊里角色们会互相接话、吵架、打圆场。&#10;关闭则它们只会各自回你，不会理别的角色。&#10;想看角色间互动就打开。" TextWrapping="Wrap" MaxWidth="320" FontSize="12"/>
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                    </StackPanel>
+                    </Grid>
                     <TextBlock Text="轮询制：每轮所有成员依次发言；混合式：导演选择指定人数发言。"
                                FontSize="11" Foreground="{DynamicResource TextSubBrush}" Margin="0,8,0,0" TextWrapping="Wrap"/>
                 </StackPanel>

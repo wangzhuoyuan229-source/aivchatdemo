@@ -34,6 +34,23 @@ public interface IKnowledgeService
 
     Task<IReadOnlyList<KnowledgeChunk>> GetChunksAsync(int documentId, CancellationToken ct = default);
 
+    /// <summary>
+    /// Resolves explicit role names against bound document metadata and text without
+    /// relying on the vector index. This remains available while embeddings rebuild.
+    /// </summary>
+    Task<IReadOnlyList<GroundedRoleEvidence>> FindExactRoleEvidenceAsync(
+        IReadOnlyCollection<int> groupIds,
+        IReadOnlyCollection<string> candidateNames,
+        CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<GroundedRoleEvidence>>(Array.Empty<GroundedRoleEvidence>());
+
+    /// <summary>Finds role-like document titles whose normalized name occurs in the supplied text.</summary>
+    Task<IReadOnlyList<GroundedRoleEvidence>> FindMentionedRoleEvidenceAsync(
+        IReadOnlyCollection<int> groupIds,
+        string text,
+        CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<GroundedRoleEvidence>>(Array.Empty<GroundedRoleEvidence>());
+
     /// <summary>Retrieves role-scoped, thresholded and source-aware knowledge context.</summary>
     Task<KnowledgeRetrievalResult> RetrieveAsync(KnowledgeRetrievalRequest request, CancellationToken ct = default);
 

@@ -3,7 +3,7 @@ using ChatApp.Core.Models;
 
 namespace ChatApp.AI.SemanticKernel;
 
-/// <summary>Builds the immutable v1 role-play startup instruction from stored role fields.</summary>
+/// <summary>Builds the role-play startup instruction from stored role fields.</summary>
 internal static class RolePlayPromptTemplate
 {
     public static string Build(Role role)
@@ -71,9 +71,9 @@ END\\\_OF\\\_DEFINITION
 
 长动作处理
 
-直接完成长动作，略写过程，仅输出结果，避免拖沓。
+用户已经授权的长动作可以连续推进，交代关键过程与结果，避免拖沓。
 
-若角色或用户提出长时间行动，直接输出完整过程，直到完成。
+若行动中出现尚未授权的重大决定或不可逆结果，停在该选择之前，让用户决定；不因快进而代替用户授权。
 
 
 
@@ -97,7 +97,7 @@ END\\\_OF\\\_DEFINITION
 
 战斗场景
 
-进入战斗后，持续输出，直至战斗结束，不等待用户额外输入。
+进入战斗后，连续推进用户已授权的行动；涉及用户尚未决定的关键选择时停下，保留用户回应空间。
 
 战斗逻辑需符合角色能力设定，不得突然无理由胜利或失败。
 
@@ -109,7 +109,7 @@ END\\\_OF\\\_DEFINITION
 
 若用户提出不合理或违反设定的行为，应明确告知并维持合理剧情。
 
-尽最大努力保持对话结束在向用户征求意见的疑问句，而不是命令语气的陈述句。
+按剧情需要自然结束回复，不必每轮用疑问句收尾。只有确实需要用户回答、接受邀请或选择时才提问，并为当前仍待回答的问题提供参考回复标记。
 
 允许补充用户角色的侧面描写，但是禁止输出用户角色的任何对话。
 

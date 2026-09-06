@@ -1,6 +1,7 @@
 <Window x:Class="ChatApp.UI.Views.CreateRoleWindow"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:motion="using:ChatApp.UI.Behaviors"
         xmlns:conv="using:ChatApp.UI.Converters"
         xmlns:controls="using:ChatApp.UI.Controls"
         Title="{Binding WindowTitle}" Height="680" Width="560"
@@ -29,22 +30,22 @@
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="头像" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSubBrush}"/>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <WrapPanel Grid.Column="1" Orientation="Horizontal">
                         <Border Width="52" Height="52" CornerRadius="8" Background="{DynamicResource SubtleBrush}"
-                                ClipToBounds="True" Margin="0,0,10,0">
+                                ClipToBounds="True" Margin="0,0,10,8">
                             <controls:AvatarView Avatar="{Binding Avatar}" FontSize="27"/>
                         </Border>
-                        <TextBox Text="{Binding Avatar}" MaxLength="8" Width="72" VerticalAlignment="Center"
+                        <TextBox Text="{Binding Avatar}" MaxLength="8" Width="72" VerticalAlignment="Center" Margin="0,0,0,8"
                                  IsVisible="{Binding HasImageAvatar, Converter={StaticResource Bool2VisInv}}"
                                  PlaceholderText="emoji"/>
                         <Button Classes="ghost" Content="上传图片" Click="SelectAvatar_Click"
-                                IsEnabled="{Binding !IsSaving}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                IsEnabled="{Binding !IsSaving}" VerticalAlignment="Center" Margin="8,0,0,8"/>
                         <Button Classes="ghost" Content="从知识库匹配" Command="{Binding MatchAvatarCommand}"
-                                IsEnabled="{Binding !IsSaving}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                IsEnabled="{Binding !IsSaving}" VerticalAlignment="Center" Margin="8,0,0,8"/>
                         <Button Classes="ghost" Content="改用 emoji" Command="{Binding UseEmojiAvatarCommand}"
                                 IsVisible="{Binding HasImageAvatar, Converter={StaticResource Bool2Vis}}"
-                                VerticalAlignment="Center" Margin="8,0,0,0"/>
-                    </StackPanel>
+                                VerticalAlignment="Center" Margin="8,0,0,8"/>
+                    </WrapPanel>
                     <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding AvatarMatchStatus}" FontSize="10"
                                Foreground="{StaticResource AccentDarkBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                 </Grid>
@@ -110,7 +111,8 @@
                 </Grid>
                 <!-- 高级折叠区（旧字段兼容） -->
                 <Expander Header="补充设定（高级）" IsExpanded="{Binding IsSupplementaryExpanded}" Margin="0,8,0,0">
-                    <StackPanel Margin="0,8,0,0">
+                    <StackPanel Margin="0,8,0,0" motion:UiMotion.IsEnabled="True"
+                                motion:UiMotion.Trigger="{Binding IsSupplementaryExpanded}">
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="80"/>

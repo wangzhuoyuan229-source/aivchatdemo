@@ -86,6 +86,21 @@ public class GroupChatSpeakerSelectionTests
         Assert.Equal(new[] { 1, 2 }, selected);
     }
 
+    [Fact]
+    public void AutoSceneExplicitAddressesOverrideConfiguredSpeakerCap()
+    {
+        Assert.Equal(3, GroupChatOrchestrator.ResolveRequestedSpeakerCount(
+            ConversationOrigin.AutoScene,
+            configuredCount: 1,
+            explicitlyAddressedCount: 3,
+            availableCount: 4));
+        Assert.Equal(1, GroupChatOrchestrator.ResolveRequestedSpeakerCount(
+            ConversationOrigin.Manual,
+            configuredCount: 1,
+            explicitlyAddressedCount: 3,
+            availableCount: 4));
+    }
+
     private static Dictionary<int, Role> CreateRoles(params int[] ids) =>
         ids.ToDictionary(id => id, id => new Role { Id = id, Name = $"角色{id}" });
 

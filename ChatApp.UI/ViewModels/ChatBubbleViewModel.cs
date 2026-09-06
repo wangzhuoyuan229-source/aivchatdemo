@@ -20,6 +20,7 @@ public partial class ChatBubbleViewModel : ViewModelBase
     [ObservableProperty] private bool _canRegenerate;
     [ObservableProperty] private bool _canEdit;
     [ObservableProperty] private bool _canRecall;
+    [ObservableProperty] private string _suggestedRepliesText = string.Empty;
 
     public int Id { get; set; }
     public MessageAuthor Author { get; init; }
@@ -43,6 +44,7 @@ public partial class ChatBubbleViewModel : ViewModelBase
 
     /// <summary>True when at least one citation tag exists (drives visibility in XAML).</summary>
     public bool HasCitations => Citations.Count > 0;
+    public bool HasSuggestedReplies => SuggestedRepliesText.Length > 0;
 
     public ChatBubbleViewModel()
     {
@@ -54,5 +56,14 @@ public partial class ChatBubbleViewModel : ViewModelBase
         Attachments.Clear();
         foreach (var attachment in attachments.Where(a => a.Kind == MessageAttachmentKind.Image))
             Attachments.Add(new ChatAttachmentViewModel(attachment));
+    }
+
+    public void SetSuggestedReplies(Message message)
+    {
+        var options = message.GetSuggestedReplyList();
+        SuggestedRepliesText = options.Count == 0
+            ? string.Empty
+            : "可参考：" + string.Join(" · ", options);
+        OnPropertyChanged(nameof(HasSuggestedReplies));
     }
 }

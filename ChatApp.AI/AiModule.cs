@@ -15,6 +15,7 @@ public static class AiModule
         services.AddSingleton<IChatService, ChatOrchestrator>();
         services.AddSingleton<IGroupChatService, GroupChatOrchestrator>();
         services.AddSingleton<ISceneDirectorService, SceneDirectorService>();
+        services.AddSingleton<IRoleReferenceResolver, GroundedRoleReferenceResolver>();
         services.AddSingleton<IMemoryService, MemoryService>();
         services.AddSingleton<IKnowledgeService, KnowledgeService>();
         services.AddSingleton<IApiProbeService, ApiProbeService>();

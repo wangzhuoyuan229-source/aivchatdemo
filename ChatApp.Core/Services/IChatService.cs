@@ -36,4 +36,10 @@ public interface IChatService
 
     /// <summary>Produces the role's greeting for a new (or empty) conversation.</summary>
     Task<Message> GreetAsync(int conversationId, CancellationToken ct = default);
+
+    /// <summary>Produces and streams the role's greeting for first-load feedback.</summary>
+    Task<Message> GreetAsync(
+        int conversationId,
+        IProgress<string>? streamingProgress,
+        CancellationToken ct = default) => GreetAsync(conversationId, ct);
 }

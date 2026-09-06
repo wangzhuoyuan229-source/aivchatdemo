@@ -40,12 +40,10 @@ internal static partial class KnowledgeImageSelection
             .Take(3)
             .ToList();
 
-        var clean = ImageMarkerRegex().Replace(raw, string.Empty);
-        clean = SuggestionMarkerRegex().Replace(clean, string.Empty);
-        var timeAdvanceRequested = TimeAdvanceMarkerRegex().IsMatch(clean);
-        var sceneChangeRequested = SceneChangeMarkerRegex().IsMatch(clean);
-        clean = TimeAdvanceMarkerRegex().Replace(clean, string.Empty);
-        clean = SceneChangeMarkerRegex().Replace(clean, string.Empty).Trim();
+        var timeAdvanceRequested = TimeAdvanceMarkerRegex().IsMatch(raw);
+        var sceneChangeRequested = SceneChangeMarkerRegex().IsMatch(raw);
+        var filter = new StreamFilter();
+        var clean = (filter.Push(raw) + filter.Complete()).Trim();
         return new Result(clean, selected, suggestions, timeAdvanceRequested, sceneChangeRequested);
     }
 
@@ -104,10 +102,11 @@ internal static partial class KnowledgeImageSelection
 
             var tail = _pending.ToString();
             _pending.Clear();
-            tail = ImageMarkerRegex().Replace(tail, string.Empty);
-            tail = SuggestionMarkerRegex().Replace(tail, string.Empty);
-            tail = TimeAdvanceMarkerRegex().Replace(tail, string.Empty);
-            return SceneChangeMarkerRegex().Replace(tail, string.Empty);
+            // A lone bracket can be prose; a named partial control token is private.
+            return tail.Length > 2 && MarkerPrefixes.Any(prefix =>
+                prefix.StartsWith(tail, StringComparison.OrdinalIgnoreCase))
+                ? string.Empty
+                : tail;
         }
 
         private static int LongestMarkerPrefixSuffix(StringBuilder value)

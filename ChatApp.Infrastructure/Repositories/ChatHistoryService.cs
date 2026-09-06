@@ -110,6 +110,24 @@ public class ChatHistoryService : IChatHistoryService
         return await db.Conversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id, ct);
     }
 
+    public async Task<Conversation> UpdatePrivateSceneAsync(
+        int conversationId,
+        string sceneName,
+        string location,
+        CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var conversation = await db.Conversations.FirstOrDefaultAsync(item => item.Id == conversationId, ct)
+            ?? throw new InvalidOperationException("私聊会话不存在。");
+        if (conversation.Type != ConversationType.Private)
+            throw new InvalidOperationException("只能通过此入口更新私聊场景。");
+        if (!string.IsNullOrWhiteSpace(sceneName)) conversation.SceneName = sceneName.Trim();
+        if (!string.IsNullOrWhiteSpace(location)) conversation.SceneLocation = location.Trim();
+        conversation.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return conversation;
+    }
+
     public async Task<IReadOnlyList<Message>> GetMessagesAsync(int conversationId, int limit = 1000, CancellationToken ct = default, int? beforeId = null)
     {
         await using var db = await _factory.CreateDbContextAsync(ct);

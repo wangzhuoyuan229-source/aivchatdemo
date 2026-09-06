@@ -9,7 +9,8 @@ public sealed record SceneOpenRequest(
     int SourceMessageIdThrough,
     string Location,
     string? DisplayTime = null,
-    string? SceneName = null);
+    string? SceneName = null,
+    IReadOnlyList<PendingSceneRoleDraft>? PendingGuests = null);
 
 public sealed record SceneCloseResult(int ParentConversationId, int SceneSessionId, int MovedMessageCount);
 
@@ -19,7 +20,8 @@ public sealed record SceneTransitionRequest(
     IReadOnlyList<int> LeavingRoleIds,
     string Location,
     string SceneName,
-    string Reason);
+    string Reason,
+    IReadOnlyList<PendingSceneRoleDraft>? PendingGuests = null);
 
 /// <summary>Owns transactional creation and teardown of application-managed scene conversations.</summary>
 public interface ISceneLifecycleService
@@ -34,5 +36,11 @@ public interface ISceneLifecycleService
     Task UpdateSceneAsync(int conversationId, string sceneName, string location, CancellationToken ct = default) =>
         UpdateLocationAsync(conversationId, location, ct);
     Task<Conversation> TransitionAsync(SceneTransitionRequest request, CancellationToken ct = default);
-    Task<SceneCloseResult> CloseAsync(int conversationId, string summary, string reason, CancellationToken ct = default);
+    Task<ConversationPresentationSnapshot> GetPresentationAsync(
+        int conversationId,
+        CancellationToken ct = default) =>
+        Task.FromException<ConversationPresentationSnapshot>(
+            new NotSupportedException("该场景生命周期实现不提供展示快照。"));
+    Task<SceneCloseResult> CloseAsync(int conversationId, string summary, string reason,
+        CancellationToken ct = default, string? destinationLocation = null);
 }

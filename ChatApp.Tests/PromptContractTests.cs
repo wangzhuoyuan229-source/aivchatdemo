@@ -284,6 +284,20 @@ public class PromptContractTests
         Assert.Contains("没有需要用户回应的问题时不要输出", prompt);
     }
 
+    [Fact]
+    public void StartupRulesPreserveAgencyDuringLongActionsAndAllowNaturalEndings()
+    {
+        var prompt = RolePlayPromptTemplate.Build(new Role { Name = "测试角色" });
+
+        Assert.Contains("不必每轮用疑问句收尾", prompt);
+        Assert.Contains("当前仍待回答的问题", prompt);
+        Assert.Contains("用户已经授权的长动作可以连续推进", prompt);
+        Assert.Contains("停在该选择之前，让用户决定", prompt);
+        Assert.DoesNotContain("尽最大努力保持对话结束在向用户征求意见的疑问句", prompt);
+        Assert.DoesNotContain("直到完成", prompt);
+        Assert.DoesNotContain("直至战斗结束，不等待用户额外输入", prompt);
+    }
+
     [Theory]
     [InlineData(KnowledgeRetrievalStatus.NoRelevantMatch, "不得猜测")]
     [InlineData(KnowledgeRetrievalStatus.Unavailable, "不得退化为自由编造")]

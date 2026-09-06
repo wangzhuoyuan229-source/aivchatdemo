@@ -73,6 +73,111 @@ public class KnowledgeService : IKnowledgeService
             .OrderBy(c => c.ChunkIndex).ToListAsync(ct);
     }
 
+    public async Task<IReadOnlyList<GroundedRoleEvidence>> FindExactRoleEvidenceAsync(
+        IReadOnlyCollection<int> groupIds,
+        IReadOnlyCollection<string> candidateNames,
+        CancellationToken ct = default)
+    {
+        var groups = groupIds.Where(id => id > 0).Distinct().ToList();
+        var names = candidateNames
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .Where(name => name.Length is > 1 and <= 32)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (groups.Count == 0 || names.Count == 0)
+            return Array.Empty<GroundedRoleEvidence>();
+
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var documents = await db.KnowledgeDocuments.AsNoTracking()
+            .Where(document => document.GroupId.HasValue && groups.Contains(document.GroupId.Value))
+            .Select(document => new { document.Id, document.Title, document.FileName })
+            .ToListAsync(ct);
+        var documentIds = documents.Select(document => document.Id).ToList();
+        var chunks = await db.KnowledgeChunks.AsNoTracking()
+            .Where(chunk => documentIds.Contains(chunk.DocumentId))
+            .Select(chunk => new { chunk.DocumentId, chunk.Content })
+            .ToListAsync(ct);
+
+        var result = new List<GroundedRoleEvidence>();
+        foreach (var name in names)
+        {
+            var metadataMatches = documents
+                .Where(document =>
+                    document.Title.Contains(name, StringComparison.OrdinalIgnoreCase) ||
+                    document.FileName.Contains(name, StringComparison.OrdinalIgnoreCase))
+                .Select(document => document.Id)
+                .Distinct()
+                .ToList();
+            if (metadataMatches.Count > 0)
+            {
+                result.Add(new GroundedRoleEvidence(
+                    name,
+                    RoleReferenceEvidence.BoundDocumentTitle,
+                    metadataMatches));
+                continue;
+            }
+
+            var contentMatches = chunks
+                .Where(chunk => chunk.Content.Contains(name, StringComparison.OrdinalIgnoreCase))
+                .Select(chunk => chunk.DocumentId)
+                .ToList();
+            // A content-only identity needs repeated support; one incidental mention
+            // is not sufficient to materialize a role.
+            if (contentMatches.Count >= 2)
+            {
+                result.Add(new GroundedRoleEvidence(
+                    name,
+                    RoleReferenceEvidence.BoundKnowledgeContent,
+                    contentMatches.Distinct().ToList()));
+            }
+        }
+        return result;
+    }
+
+    public async Task<IReadOnlyList<GroundedRoleEvidence>> FindMentionedRoleEvidenceAsync(
+        IReadOnlyCollection<int> groupIds,
+        string text,
+        CancellationToken ct = default)
+    {
+        var groups = groupIds.Where(id => id > 0).Distinct().ToList();
+        if (groups.Count == 0 || string.IsNullOrWhiteSpace(text))
+            return Array.Empty<GroundedRoleEvidence>();
+
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var documents = await db.KnowledgeDocuments.AsNoTracking()
+            .Where(document => document.GroupId.HasValue && groups.Contains(document.GroupId.Value))
+            .Select(document => new { document.Id, document.Title, document.FileName })
+            .ToListAsync(ct);
+        return documents
+            .Select(document => new
+            {
+                document.Id,
+                Name = NormalizeRoleDocumentName(
+                    string.IsNullOrWhiteSpace(document.Title) ? document.FileName : document.Title)
+            })
+            .Where(item => item.Name.Length is > 1 and <= 16 &&
+                           text.Contains(item.Name, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new GroundedRoleEvidence(
+                group.Key,
+                RoleReferenceEvidence.BoundDocumentTitle,
+                group.Select(item => item.Id).Distinct().ToList()))
+            .ToList();
+    }
+
+    private static string NormalizeRoleDocumentName(string value)
+    {
+        var name = Path.GetFileNameWithoutExtension(value.Trim())
+            .Trim('「', '」', '『', '』', '“', '”', '"', '\'', ' ', '\t');
+        name = System.Text.RegularExpressions.Regex.Replace(
+            name,
+            @"(?:角色资料|干员档案|档案|设定|资料|立绘|剧情|背景|介绍)$",
+            string.Empty,
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return System.Text.RegularExpressions.Regex.Replace(name, @"[\r\n（）()\-_]+", string.Empty);
+    }
+
     public async Task<KnowledgeDocument> ImportAsync(string filePath, IProgress<(int done, int total)>? progress = null, CancellationToken ct = default, int? groupId = null)
     {
         if (!File.Exists(filePath)) throw new FileNotFoundException("文件不存在。", filePath);

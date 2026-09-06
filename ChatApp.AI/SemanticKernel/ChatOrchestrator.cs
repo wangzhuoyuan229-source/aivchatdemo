@@ -48,6 +48,132 @@ public class ChatOrchestrator : IChatService
         _logger = logger;
     }
 
+    private async Task<bool> TryOpenValidatedSceneAfterReplyAsync(
+        Conversation parentConversation,
+        Role mainRole,
+        Message assistantMessage,
+        SceneTurnPlan plan,
+        ISceneLifecycleService sceneLifecycle,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync,
+        CancellationToken ct)
+    {
+        if (plan.Routing != SceneRoutingAction.OpenAutoScene || plan.EnteringRoles.Count == 0)
+            return false;
+        var proposal = BuildSceneOpenProposal(
+            plan.EnteringRoles.Select(role => role.Name).ToList(),
+            plan.Location,
+            plan.SceneName,
+            initial: true);
+        if (confirmSceneOpenAsync is null || !await confirmSceneOpenAsync(proposal, ct))
+            return false;
+
+        var existingGuests = plan.EnteringRoles
+            .Where(role => role.ExistingRoleId.HasValue)
+            .Select(role => (role.ExistingRoleId!.Value, SceneParticipantSource.AiIntroduced))
+            .ToList();
+        var drafts = await PreparePendingSceneRolesAsync(
+            mainRole,
+            plan.EnteringRoles,
+            SceneParticipantSource.AiIntroduced,
+            ct);
+        var scene = await sceneLifecycle.OpenAsync(new SceneOpenRequest(
+            parentConversation.Id,
+            mainRole.Id,
+            existingGuests,
+            assistantMessage.Id,
+            plan.Location,
+            SceneName: plan.SceneName,
+            PendingGuests: drafts), ct);
+        assistantMessage.NavigateToConversationId = scene.Id;
+        return true;
+    }
+
+    private async Task<IReadOnlyList<PendingSceneRoleDraft>> PreparePendingSceneRolesAsync(
+        Role mainRole,
+        IReadOnlyList<GroundedSceneRole> roles,
+        SceneParticipantSource source,
+        CancellationToken ct)
+    {
+        if (!roles.Any(role => role.RequiresMaterialization))
+            return Array.Empty<PendingSceneRoleDraft>();
+        var resolver = _services.GetService<IRoleReferenceResolver>()
+            ?? throw new InvalidOperationException("缺少角色身份解析服务，无法安全创建临时角色。");
+        return await resolver.PrepareMaterializationAsync(mainRole, roles, source, ct);
+    }
+
+    private async Task<Message?> TryOpenValidatedSceneAsync(
+        Conversation parentConversation,
+        Role mainRole,
+        string userText,
+        int sourceMessageId,
+        SceneTurnPlan plan,
+        ISceneLifecycleService sceneLifecycle,
+        IGroupChatService groupChat,
+        Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync,
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync,
+        CancellationToken ct)
+    {
+        if (plan.Routing != SceneRoutingAction.OpenAutoScene || plan.EnteringRoles.Count == 0)
+            return null;
+        var proposal = BuildSceneOpenProposal(
+            plan.EnteringRoles.Select(role => role.Name).ToList(),
+            plan.Location,
+            plan.SceneName,
+            initial: true);
+        if (confirmSceneOpenAsync is null || !await confirmSceneOpenAsync(proposal, ct))
+            return null;
+
+        var existingGuests = plan.EnteringRoles
+            .Where(role => role.ExistingRoleId.HasValue)
+            .Select(role => (
+                role.ExistingRoleId!.Value,
+                role.Evidence == RoleReferenceEvidence.UserExplicitExistingRole
+                    ? SceneParticipantSource.UserIntroduced
+                    : SceneParticipantSource.AiIntroduced))
+            .ToList();
+        var drafts = await PreparePendingSceneRolesAsync(
+            mainRole,
+            plan.EnteringRoles,
+            SceneParticipantSource.UserIntroduced,
+            ct);
+        var scene = await sceneLifecycle.OpenAsync(new SceneOpenRequest(
+            parentConversation.Id,
+            mainRole.Id,
+            existingGuests,
+            sourceMessageId,
+            plan.Location,
+            SceneName: plan.SceneName,
+            PendingGuests: drafts), ct);
+        var presentation = await sceneLifecycle.GetPresentationAsync(scene.Id, ct);
+        var addressedIds = plan.AddressedRoles
+            .Where(role => role.ExistingRoleId.HasValue)
+            .Select(role => role.ExistingRoleId!.Value)
+            .Concat(presentation.Participants
+                .Where(participant => plan.AddressedRoles.Any(role =>
+                    role.Name.Equals(participant.Name, StringComparison.OrdinalIgnoreCase)))
+                .Select(participant => participant.RoleId))
+            .Distinct()
+            .ToList();
+        var groupTurn = await groupChat.SendAsync(
+            scene.Id,
+            userText,
+            null,
+            ct,
+            addressedIds,
+            persistUserMessage: false,
+            confirmSceneOpenAsync: confirmSceneOpenAsync,
+            confirmTimeAdvanceAsync: confirmTimeAdvanceAsync);
+        var last = groupTurn.Messages.LastOrDefault() ?? new Message
+        {
+            ConversationId = scene.Id,
+            RoleId = mainRole.Id,
+            Author = MessageAuthor.Assistant,
+            Content = "（场景中的其他人已经加入对话。）"
+        };
+        last.NavigateToConversationId = scene.Id;
+        return last;
+    }
+
     /// <summary>
     /// Sends a private-chat turn. When the scene director proposes an automatic
     /// scene, <paramref name="confirmSceneOpenAsync"/> is invoked before any
@@ -77,6 +203,7 @@ public class ChatOrchestrator : IChatService
         DialogueTurn? dialogueTurn = null;
         StoryRuntimeSnapshot? storySnapshot = null;
         var suppressAssistantSceneProposal = false;
+        var timeAdvanceDeclined = false;
 
         try
         {
@@ -109,6 +236,11 @@ public class ChatOrchestrator : IChatService
                 {
                     storySnapshot = await storyRuntime.ApplyTimeCueAsync(dialogueTurn.Id, userText, ct);
                 }
+                else if (timeProposal is not null)
+                {
+                    timeAdvanceDeclined = true;
+                    confirmTimeAdvanceAsync = null;
+                }
             }
 
             var sceneDirector = _services.GetService<ISceneDirectorService>();
@@ -117,17 +249,22 @@ public class ChatOrchestrator : IChatService
             if (sceneDirector is not null && sceneLifecycle is not null && groupChat is not null)
             {
                 var sceneDirectorStarted = ChatTurnTelemetry.StartTimestamp();
-                var decision = await sceneDirector.AnalyzePrivateAsync(conversation, role, userText, ct);
+                var plan = await sceneDirector.PlanPrivateAsync(
+                    conversation,
+                    role,
+                    userText,
+                    SceneDecisionAuthor.User,
+                    ct);
                 telemetry.SceneDirectorMs = ChatTurnTelemetry.ElapsedMs(sceneDirectorStarted);
-                if (decision.Action == SceneAction.Open)
+                if (plan.Routing == SceneRoutingAction.OpenAutoScene)
                 {
                     suppressAssistantSceneProposal = true;
-                    var sceneMessage = await TryOpenSceneAsync(
+                    var sceneMessage = await TryOpenValidatedSceneAsync(
                         conversation,
                         role,
                         userText,
                         userMsg.Id,
-                        decision,
+                        plan,
                         sceneLifecycle,
                         groupChat,
                         confirmSceneOpenAsync,
@@ -138,6 +275,14 @@ public class ChatOrchestrator : IChatService
                         telemetry.ResponseChars = sceneMessage.Content.Length;
                         return sceneMessage;
                     }
+                }
+                else if (plan is { Routing: SceneRoutingAction.StayPrivate, Boundary: SceneBoundaryKind.ContinuousChange })
+                {
+                    conversation = await _history.UpdatePrivateSceneAsync(
+                        conversation.Id,
+                        plan.SceneName,
+                        plan.Location,
+                        ct);
                 }
             }
 
@@ -151,7 +296,9 @@ public class ChatOrchestrator : IChatService
                 storySnapshot,
                 telemetry,
                 suppressAssistantSceneProposal ? null : confirmSceneOpenAsync,
-                confirmTimeAdvanceAsync);
+                confirmTimeAdvanceAsync,
+                timeAdvanceDeclined,
+                suppressAssistantSceneProposal);
             if (storyRuntime is not null && dialogueTurn is not null)
                 await storyRuntime.CompleteTurnAsync(dialogueTurn.Id, ct);
             await ProcessMemoryBestEffortAsync(conversationId, ct);
@@ -262,7 +409,9 @@ public class ChatOrchestrator : IChatService
         StoryRuntimeSnapshot? storySnapshot = null,
         ChatTurnTelemetry? telemetry = null,
         Func<SceneOpenProposal, CancellationToken, Task<bool>>? confirmSceneOpenAsync = null,
-        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null)
+        Func<NarrativeTimeAdvanceProposal, CancellationToken, Task<bool>>? confirmTimeAdvanceAsync = null,
+        bool timeAdvanceDeclined = false,
+        bool sceneChangeDeclined = false)
     {
         telemetry ??= new ChatTurnTelemetry { Scope = "private-reply" };
 
@@ -274,6 +423,7 @@ public class ChatOrchestrator : IChatService
             : all.ToList();
         var retrievalQuery = BuildRetrievalQuery(window);
         var recentWindowMessageIds = window.Select(message => message.Id).ToHashSet();
+        var currentNarrativeConversation = await _history.GetConversationAsync(conversationId, ct);
 
         // 3-4. Memory and role-scoped knowledge are independent remote retrievals.
         // Run them concurrently so enabling both does not add their latencies.
@@ -296,16 +446,23 @@ public class ChatOrchestrator : IChatService
         // 5. Assemble ChatHistory (optional rolling summary replaces dropped history).
         var contextBuildStarted = ChatTurnTelemetry.StartTimestamp();
         var (kernel, chat) = ChatKernelProvider.Shared.GetRuntime(settings);
+        var timeAdvanceCommitted = dialogueTurn is not null &&
+            _services.GetService<IStoryRuntimeService>() is { } narrativeRuntime &&
+            await narrativeRuntime.HasTimeAdvanceAsync(dialogueTurn.Id, ct);
+        var narrativeContext = BuildNarrativeContext(storySnapshot, dialogueTurn,
+            participantNames: [role.Name], conversation: currentNarrativeConversation,
+            timeAdvanceCommitted: timeAdvanceCommitted, timeAdvanceDeclined: timeAdvanceDeclined);
         var systemPrompt = BuildSystemPrompt(
             role,
             memoryContext.LongTermMemories,
             knowledgeResult,
             knowledgeResult.ImageHits,
             memoryContext.UnsummarizedContext,
-            BuildNarrativeContext(storySnapshot, dialogueTurn),
+            narrativeContext,
             settings.ResponseStyle);
         var skHistory = await BuildContextHistoryAsync(
             conversationId, role, settings, systemPrompt, chat, kernel, ct);
+        AppendNarrativeConfirmation(skHistory, narrativeContext, timeAdvanceDeclined, sceneChangeDeclined);
         telemetry.ContextBuildMs = ChatTurnTelemetry.ElapsedMs(contextBuildStarted);
         telemetry.PromptChars = systemPrompt.Length +
             skHistory.Sum(message => message.Content?.Length ?? 0);
@@ -349,7 +506,9 @@ public class ChatOrchestrator : IChatService
         if (string.IsNullOrWhiteSpace(reply))
             reply = "（未收到模型回复，请检查网络或模型名称。）";
         var suggestedReplies = await SuggestedReplyPostProcessor.EnsureAsync(
-            reply, selection.SuggestedReplies, settings, ct, _logger);
+            reply, selection.SuggestedReplies, settings, ct, _logger,
+            context: new SuggestedReplyContext(role.UserPersona,
+                window.LastOrDefault(message => message.Author == MessageAuthor.User)?.Content ?? string.Empty));
 
         var attachments = await _knowledge.CreateMessageAttachmentSnapshotsAsync(selection.DocumentIds, ct);
 
@@ -372,12 +531,12 @@ public class ChatOrchestrator : IChatService
             NarrativeDayIndex = storySnapshot?.DayIndex,
             NarrativePeriod = storySnapshot?.Period,
             NarrativeMinuteOfDay = storySnapshot?.MinuteOfDay,
-            SceneNameSnapshot = dialogueTurn?.SceneNameSnapshot ?? "私聊",
+            SceneNameSnapshot = currentNarrativeConversation?.SceneName ?? dialogueTurn?.SceneNameSnapshot ?? "私聊",
             TokenEstimate = EstimateTokens(reply, settings),
             Attachments = attachments.ToList()
         }, ct);
 
-        if (dialogueTurn is not null &&
+        if (!timeAdvanceDeclined && dialogueTurn is not null &&
             _services.GetService<IStoryRuntimeService>() is { } runtime)
         {
             var timeProposal = await runtime.PreviewTimeCueAsync(
@@ -387,6 +546,9 @@ public class ChatOrchestrator : IChatService
             {
                 storySnapshot = await runtime.ApplyAssistantTimeCueAsync(
                     dialogueTurn.Id, assistantMsg.Id, reply, ct);
+                assistantMsg.NarrativeDayIndex = storySnapshot.DayIndex;
+                assistantMsg.NarrativePeriod = storySnapshot.Period;
+                assistantMsg.NarrativeMinuteOfDay = storySnapshot.MinuteOfDay;
             }
         }
 
@@ -399,18 +561,29 @@ public class ChatOrchestrator : IChatService
                 (selection.SceneChangeRequested ||
                  SceneDirectorService.ShouldAnalyzeAssistantSceneCue(reply, currentConversation.SceneLocation)))
             {
-                var decision = await sceneDirector.AnalyzeAssistantPrivateAsync(
-                    currentConversation, role, reply, ct);
-                if (decision.Action == SceneAction.Open)
+                var plan = await sceneDirector.PlanPrivateAsync(
+                    currentConversation,
+                    role,
+                    reply,
+                    SceneDecisionAuthor.Assistant,
+                    ct);
+                if (plan.Routing == SceneRoutingAction.OpenAutoScene)
                 {
-                    await TryOpenSceneAfterReplyAsync(
+                    await TryOpenValidatedSceneAfterReplyAsync(
                         currentConversation,
                         role,
                         assistantMsg,
-                        decision,
-                        sceneDirector,
+                        plan,
                         sceneLifecycle,
                         confirmSceneOpenAsync,
+                        ct);
+                }
+                else if (plan is { Routing: SceneRoutingAction.StayPrivate, Boundary: SceneBoundaryKind.ContinuousChange })
+                {
+                    await _history.UpdatePrivateSceneAsync(
+                        currentConversation.Id,
+                        plan.SceneName,
+                        plan.Location,
                         ct);
                 }
             }
@@ -753,7 +926,13 @@ public class ChatOrchestrator : IChatService
         return prefix[..(maxLength - 1)].TrimEnd('，', '、', '；', '：', ' ') + "…";
     }
 
-    public async Task<Message> GreetAsync(int conversationId, CancellationToken ct = default)
+    public Task<Message> GreetAsync(int conversationId, CancellationToken ct = default) =>
+        GreetAsync(conversationId, null, ct);
+
+    public async Task<Message> GreetAsync(
+        int conversationId,
+        IProgress<string>? streamingProgress,
+        CancellationToken ct = default)
     {
         var settings = await _config.LoadAsync(ct);
         var conv = await _history.GetConversationAsync(conversationId, ct)
@@ -763,17 +942,10 @@ public class ChatOrchestrator : IChatService
         var roleId = conv.RoleId.Value;
         var role = await _roles.GetAsync(roleId, ct)
             ?? throw new InvalidOperationException("角色不存在。");
-        var greetingQuery = $"{role.Name} 开始本次对话";
-        var memoryTask = PrepareMemoryContextBestEffortAsync(conversationId, role.Id, greetingQuery, ct);
-        var knowledgeTask = RetrieveKnowledgeBestEffortAsync(conversationId, role.Id, greetingQuery, settings, ct);
         var storyRuntime = _services.GetService<IStoryRuntimeService>();
-        var storyTask = storyRuntime is null
-            ? Task.FromResult<StoryRuntimeSnapshot?>(null)
-            : GetStorySnapshotAsync(storyRuntime, conversationId, ct);
-        await Task.WhenAll(memoryTask, knowledgeTask, storyTask);
-        var preparedMemory = await memoryTask;
-        var preparedKnowledge = await knowledgeTask;
-        var preparedStory = await storyTask;
+        var preparedStory = storyRuntime is null
+            ? null
+            : await GetStorySnapshotAsync(storyRuntime, conversationId, ct);
 
         // Legacy roles keep their authored static greeting. Template-enabled roles
         // always execute the startup instruction before the first visible reply.
@@ -789,10 +961,10 @@ public class ChatOrchestrator : IChatService
                 throw new InvalidOperationException("尚未配置 API Key，无法生成问候语。");
             var systemPrompt = BuildSystemPrompt(
                 role,
-                preparedMemory.LongTermMemories,
-                preparedKnowledge,
-                preparedKnowledge.ImageHits,
-                preparedMemory.UnsummarizedContext,
+                Array.Empty<VectorSearchHit>(),
+                KnowledgeRetrievalResult.Disabled("首次问候不执行远程检索"),
+                Array.Empty<KnowledgeImageHit>(),
+                string.Empty,
                 BuildNarrativeContext(preparedStory, null),
                 settings.ResponseStyle);
             var skHistory = new ChatHistory(systemPrompt);
@@ -801,20 +973,38 @@ public class ChatOrchestrator : IChatService
                 : "请用你的身份给我一个简短的开场问候。");
             var (kernel, chat) = ChatKernelProvider.Shared.GetRuntime(settings);
             var sb = new StringBuilder();
+            var visibleStream = new KnowledgeImageSelection.StreamFilter();
             await foreach (var chunk in chat.GetStreamingChatMessageContentsAsync(
                 skHistory,
-                KernelFactory.CreateChatExecutionSettings(settings, temperature: 0.9),
+                KernelFactory.CreateChatExecutionSettings(
+                    settings,
+                    temperature: 0.9,
+                    maxTokens: 500,
+                    thinkingEffortOverride: ChatThinkingEffort.Low),
                 kernel,
                 ct))
             {
-                if (!string.IsNullOrEmpty(chunk.Content)) sb.Append(chunk.Content);
+                if (string.IsNullOrEmpty(chunk.Content)) continue;
+                sb.Append(chunk.Content);
+                var visible = visibleStream.Push(chunk.Content);
+                if (visible.Length > 0) streamingProgress?.Report(visible);
             }
+            var visibleTail = visibleStream.Complete();
+            if (visibleTail.Length > 0) streamingProgress?.Report(visibleTail);
             var selection = KnowledgeImageSelection.Parse(sb.ToString(), Array.Empty<KnowledgeImageHit>());
             greeting = selection.Text;
-            suggestedReplies = selection.SuggestedReplies;
             if (string.IsNullOrWhiteSpace(greeting))
                 throw new InvalidOperationException("未收到模型回复，请检查网络或模型名称。");
+            suggestedReplies = selection.SuggestedReplies;
         }
+
+        suggestedReplies = await SuggestedReplyPostProcessor.EnsureAsync(
+            greeting,
+            suggestedReplies,
+            settings,
+            ct,
+            _logger,
+            allowModelFallback: false);
 
         return await _history.AddMessageAsync(new Message
         {
@@ -867,7 +1057,7 @@ public class ChatOrchestrator : IChatService
         {
             sb.Append("[当前剧情状态——所有角色必须保持一致]\n")
               .Append(narrativeContext.Trim())
-              .Append("\n不得把现实系统时间当作剧情时间；没有明确推进依据时保持当前时间和场景。\n\n");
+              .Append("\n这是已经确认的当前状态，优先于历史中的旧位置、未来安排和未确认提议。不得把现实系统时间当作剧情时间；没有明确推进依据时保持当前时间和场景。\n\n");
         }
 
         var usesRolePlayTemplate = role.PromptTemplateVersion >= Role.CurrentPromptTemplateVersion;
@@ -1007,6 +1197,7 @@ public class ChatOrchestrator : IChatService
             "\n[参考回复选项——仅供界面展示]\n" +
             "- 仅当可见回复中确实向用户提出需要回答的问题、邀请或选择时，在全文末尾追加 2—3 个内部标记：[[suggested-reply:简短方向]]；没有需要用户回应的问题时不要输出。\n" +
             "- 每个方向使用不超过 12 个汉字的模糊行动或态度，不写完整台词，不替用户确定内心、重大决定或不可逆结果；选项之间应有明显区别，并允许用户自行发挥。\n" +
+            "- 选项只对应最后一个仍待用户回应的问题或选择；用户已回答或已经结束的问题不再提示。提取实际可选方向，不能使用“哪条”等疑问代词，也不能把方案解释中的未核实事实当成用户的结论。\n" +
             "- 例如可输出 [[suggested-reply:先去检查]][[suggested-reply:问清楚情况]][[suggested-reply:暂时观察]]。这些是不可见控制标记，不要在正文中解释、编号或复述。\n");
 
         sb.Append(
@@ -1014,6 +1205,8 @@ public class ChatOrchestrator : IChatService
             "- 只有当本次可见回复实际让剧情时间向前跨越到新的明确节点，或通过已完成的早餐、午餐、晚餐、全天工作结束、夜幕降临、入睡过夜、次日醒来、长途抵达等标志性动作推进时间时，才在全文末尾追加 [[time-advance]]。只要正文实际写出了上述推进结果，就必须追加该标记；仅计划、建议、假设、回忆、否定或短暂休息不得输出。\n" +
             "- 当你主动让叙事视角实际进入新地点，或让此前不在场的已有/知识角色真实出现并参与当前对话时，在全文末尾追加 [[scene-change]]。仅提到、回忆、计划以后见面、电话联系或假设不得输出。\n" +
             "- 控制标记不会展示给用户；可见正文必须先清楚写出相应时间动作、地点变化或角色入场。不要为输出标记而强行转场。\n" +
+            "- 正文实际跨越上午、下午、傍晚或次日时，要自然明确当前时段，例如“现在已是下午”或“晚餐已经开始”；不能只靠光线、景物或餐盘暗示时间已变。没有依据时不编造具体几点几分。\n" +
+            "- 每个用户回合最多跨越一个明确时间节点；当前状态若注明本轮已确认时间推进，其余角色应停留在该时刻继续互动，后续日程只能作为计划，不再写成已经完成。\n" +
             "- 输出前做一次运行时自检：正文若已经发生时间推进、地点切换或新角色入场，必须补齐对应标记；没有实际发生则不要输出。\n");
 
         if (responseStyle == ChatResponseStyle.Concise)
@@ -1043,16 +1236,58 @@ public class ChatOrchestrator : IChatService
     internal static string BuildNarrativeContext(
         StoryRuntimeSnapshot? snapshot,
         DialogueTurn? turn,
-        IEnumerable<string>? participantNames = null)
+        IEnumerable<string>? participantNames = null,
+        Conversation? conversation = null,
+        bool timeAdvanceCommitted = false,
+        bool timeAdvanceDeclined = false)
     {
         if (snapshot is null) return string.Empty;
-        var sceneName = string.IsNullOrWhiteSpace(turn?.SceneNameSnapshot) ? "私聊" : turn.SceneNameSnapshot;
-        var location = string.IsNullOrWhiteSpace(turn?.LocationSnapshot) ? "未明确" : turn.LocationSnapshot;
+        var sceneName = conversation?.SceneName ?? turn?.SceneNameSnapshot;
+        var location = conversation?.SceneLocation ?? turn?.LocationSnapshot;
+        if (string.IsNullOrWhiteSpace(sceneName)) sceneName = "私聊";
+        if (string.IsNullOrWhiteSpace(location)) location = "未明确";
         var participants = participantNames is null
             ? string.Empty
             : string.Join("、", participantNames.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct());
         var text = $"剧情时间：{snapshot.DisplayTime}\n场景：{sceneName}\n地点：{location}";
+        if (timeAdvanceCommitted)
+            text += "\n本轮已确认时间推进：本轮其余互动保持上述时刻，不再跨越第二个时间节点。";
+        if (timeAdvanceDeclined)
+            text += "\n本轮时间推进未确认：保持上述原时刻，不复述未确认的推进结果，本轮不再跨越时间节点。";
         return participants.Length == 0 ? text : $"{text}\n当前在场角色：{participants}";
+    }
+
+    internal static void AppendNarrativeConfirmation(
+        ChatHistory history, string narrativeContext, bool timeAdvanceDeclined, bool sceneChangeDeclined)
+    {
+        if (string.IsNullOrWhiteSpace(narrativeContext)) return;
+        if (timeAdvanceDeclined || sceneChangeDeclined)
+        {
+            var cancelled = string.Join("和", new[]
+            {
+                timeAdvanceDeclined ? "时间变化" : null,
+                sceneChangeDeclined ? "人物入退场及地点变化" : null
+            }.Where(value => value is not null));
+            // The confirmation click occurs after the typed message. Preserve
+            // that ordering in model context without rewriting stored history.
+            history.AddUserMessage($"【确认操作】我取消本轮刚提出的{cancelled}。" +
+                "这些变化没有发生；其余无关请求仍然有效。请从下面的已确认状态继续当前话题：\n" +
+                narrativeContext + "\n只自然续写，不解释这次确认操作。");
+        }
+        var instruction = "【阅读对话后的运行时确认结果】\n" + narrativeContext +
+            "\n这是当前已确认状态，优先于上方历史与最新消息中的未确认叙述。" +
+            "从该状态承接本轮回复，不把未确认人物写成已经在场，不沿用未确认时段的光线、作息或活动。";
+        if (timeAdvanceDeclined)
+            instruction += "\n用户已在确认界面取消最新消息的时间推进：时间变化已取消。" +
+                "该消息中的新时刻没有发生；本轮只在上述原时刻继续其他内容。";
+        if (sceneChangeDeclined)
+            instruction += "\n用户已在确认界面取消最新消息的入退场或转场：场景变化已取消。" +
+                "该消息中的人物进入、离开和地点变化没有发生；本轮保持上述地点与在场角色。";
+        if (!timeAdvanceDeclined && !sceneChangeDeclined)
+            instruction += "\n仍可按剧情描写新的入场或时间推进，但须从上述状态明确开始发生，" +
+                "不能把待发生的变化当作先前已确认事实；本轮已确认过时间推进时不再跨越下一时间节点。";
+        instruction += "\n自然续写角色对话，不向玩家解释确认界面、状态校验或内部规则。";
+        history.AddSystemMessage(instruction);
     }
 
     internal static string BuildRetrievalQuery(IReadOnlyList<Message> messages)
@@ -1198,7 +1433,8 @@ public class ChatOrchestrator : IChatService
         IReadOnlyList<string> roleNames,
         string location,
         string sceneName,
-        bool initial)
+        bool initial,
+        IReadOnlyList<string>? leavingRoleNames = null)
     {
         var locationText = string.IsNullOrWhiteSpace(location) || location == "当前场景"
             ? string.Empty
@@ -1207,20 +1443,22 @@ public class ChatOrchestrator : IChatService
             ? string.Empty
             : $"场景：{sceneName}";
         var participantText = roleNames.Count == 0
-            ? "不引入新角色；将创建仅包含当前主角色的临时场景"
+            ? "不引入新角色"
             : $"进入角色：{string.Join("、", roleNames)}";
+        if (leavingRoleNames is { Count: > 0 })
+            participantText += $"\n离开角色：{string.Join("、", leavingRoleNames)}";
         var groupText = initial
             ? roleNames.Count > 0
                 ? "将创建临时群聊场景。"
                 : "将创建单主角色临时场景（非群聊）。"
             : roleNames.Count > 0
                 ? "将把新角色加入当前临时群聊。"
-                : "将切换到新的单主角色临时场景。";
+                : "将更新当前临时场景，保留该会话。";
         var detail = string.Join("\n", new[] { sceneText, locationText, participantText }
             .Where(text => text.Length > 0));
         return new SceneOpenProposal(
-            initial ? "创建临时场景？" : "切换到新场景？",
-            $"检测到剧情可能进入新场景。\n{detail}\n\n{groupText}\n是否继续？",
+            initial ? "创建临时场景？" : "更新当前场景？",
+            $"检测到剧情场景变化。\n{detail}\n\n{groupText}\n是否继续？",
             roleNames,
             location,
             sceneName);

@@ -1,6 +1,7 @@
 <UserControl x:Class="ChatApp.UI.Views.RoleListView"
              xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:motion="using:ChatApp.UI.Behaviors"
              xmlns:vm="using:ChatApp.UI.ViewModels"
              xmlns:cm="using:ChatApp.Core.Models"
              xmlns:conv="using:ChatApp.UI.Converters"
@@ -12,8 +13,8 @@
     </UserControl.Resources>
     <UserControl.Styles>
         <Style Selector="Button.library-section">
-            <Setter Property="Height" Value="36"/>
-            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="MinHeight" Value="40"/>
             <Setter Property="Padding" Value="3"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -56,9 +57,10 @@
             </StackPanel>
             <Button Grid.Column="1" Classes="primary" Width="40" Height="40" MinHeight="40" Padding="0"
                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                    ToolTip.Tip="新建角色或群聊" x:Name="CreateMenuButton">
-                <TextBlock Text="+" FontSize="26" FontWeight="Regular"
-                           HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0"/>
+                    ToolTip.Tip="新建角色或群聊" AutomationProperties.Name="新建角色或群聊" x:Name="CreateMenuButton">
+                <Path Data="M 9,0 V 18 M 0,9 H 18" Width="18" Height="18"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 <Button.Flyout>
                     <Flyout Placement="BottomEdgeAlignedRight">
                         <Border Classes="floating" Padding="8">
@@ -74,8 +76,10 @@
             </Button>
             <Button Grid.Column="2" Classes="ghost" Width="40" Height="40" MinHeight="40" Padding="0"
                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                    Command="{Binding RefreshCommand}" ToolTip.Tip="刷新">
-                <TextBlock Text="↻" FontSize="19" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    Command="{Binding RefreshCommand}" ToolTip.Tip="刷新" AutomationProperties.Name="刷新">
+                <Path Data="M 18,7 A 8,8 0 1 0 18,14 M 18,1 V 7 H 12" Width="18" Height="18" Stretch="Uniform"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Button>
         </Grid>
         </Border>
@@ -92,7 +96,7 @@
                                 Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}"
                                 BorderThickness="1" BoxShadow="{DynamicResource CardShadow}"/>
                         <TextBlock Text="{Binding Roles.Count, StringFormat=角色  {0}}" HorizontalAlignment="Center"
-                                   VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"/>
+                                   VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold"/>
                     </Grid>
                 </Button>
                 <Button Grid.Column="1" Classes="library-section"
@@ -102,13 +106,13 @@
                                 Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}"
                                 BorderThickness="1" BoxShadow="{DynamicResource CardShadow}"/>
                         <TextBlock Text="{Binding GroupChats.Count, StringFormat=群聊  {0}}" HorizontalAlignment="Center"
-                                   VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"/>
+                                   VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold"/>
                     </Grid>
                 </Button>
             </Grid>
         </Border>
 
-        <Grid Grid.Row="2" IsVisible="{Binding IsGroupChatsSection}">
+        <Grid Grid.Row="2" IsVisible="{Binding IsGroupChatsSection}" motion:UiMotion.IsEnabled="True">
             <ScrollViewer IsVisible="{Binding HasGroupChats, Converter={StaticResource Bool2Vis}}"
                           HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <ItemsControl ItemsSource="{Binding GroupChats}" Margin="0,0,0,8">
@@ -143,18 +147,18 @@
                                         </StackPanel>
                                     </Grid>
                                 </Button>
-                                <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="48,4,0,0">
-                                        <Button Classes="ghost" Content="置顶/取消置顶" Padding="6,2" FontSize="11" Margin="0,0,4,0"
+                                <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="48,4,0,0">
+                                        <Button Classes="ghost compact" Content="置顶/取消置顶" Padding="6,2" FontSize="14" Margin="0,0,4,0"
                                                 Command="{Binding $parent[ItemsControl].DataContext.ToggleGroupChatPinCommand}"
                                                 CommandParameter="{Binding}"/>
-                                        <Button Classes="ghost" Content="重命名" Padding="6,2" FontSize="11" Margin="0,0,4,0"
+                                        <Button Classes="ghost compact" Content="重命名" Padding="6,2" FontSize="14" Margin="0,0,4,0"
                                                 Command="{Binding $parent[ItemsControl].DataContext.RenameGroupChatCommand}"
                                                 CommandParameter="{Binding}"/>
-                                        <Button Classes="ghost" Content="删除" Padding="6,2" FontSize="11"
+                                        <Button Classes="ghost compact" Content="删除" Padding="6,2" FontSize="14"
                                                 Foreground="{DynamicResource DangerBrush}"
                                                 Command="{Binding $parent[ItemsControl].DataContext.DeleteGroupChatCommand}"
                                                 CommandParameter="{Binding}"/>
-                                </StackPanel>
+                                </WrapPanel>
                             </Grid>
                         </Border>
                     </DataTemplate>
@@ -171,7 +175,7 @@
         </Grid>
 
         <ListBox Grid.Row="2" x:Name="RoleList"
-                 IsVisible="{Binding IsRolesSection}"
+                 IsVisible="{Binding IsRolesSection}" motion:UiMotion.IsEnabled="True"
                  ItemsSource="{Binding Roles}" Background="Transparent" BorderThickness="0"
                  Padding="10,2"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">

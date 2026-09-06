@@ -222,6 +222,13 @@ public class SceneAutonomyConfirmationTests
             Array.Empty<string>(), "训练室", "训练", initial: true);
         Assert.Contains("单主角色临时场景", single.Message);
         Assert.Contains("不引入新角色", single.Message);
+
+        var transition = ChatOrchestrator.BuildSceneOpenProposal(
+            Array.Empty<string>(), "办公室", "讨论", initial: false, leavingRoleNames: ["阿米娅"]);
+        Assert.DoesNotContain("单主角色", transition.Message);
+        Assert.DoesNotContain("创建", transition.Message);
+        Assert.Contains("保留该会话", transition.Message);
+        Assert.Contains("离开角色：阿米娅", transition.Message);
     }
 
     [Fact]
@@ -427,7 +434,8 @@ public class SceneAutonomyConfirmationTests
             });
         }
 
-        public Task<SceneCloseResult> CloseAsync(int conversationId, string summary, string reason, CancellationToken ct = default) =>
+        public Task<SceneCloseResult> CloseAsync(int conversationId, string summary, string reason,
+            CancellationToken ct = default, string? destinationLocation = null) =>
             Task.FromResult(new SceneCloseResult(conversationId, conversationId, 0));
     }
 

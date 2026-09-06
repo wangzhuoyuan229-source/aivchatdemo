@@ -1,6 +1,7 @@
 <Window x:Class="ChatApp.UI.Views.MemoryManagementWindow"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:motion="using:ChatApp.UI.Behaviors"
         xmlns:vm="using:ChatApp.UI.ViewModels"
         Title="共享记忆管理" Width="600" Height="640"
         WindowStartupLocation="CenterOwner" MinWidth="420" MinHeight="380"
@@ -41,10 +42,10 @@
                                     </Border>
                                     <TextBlock Grid.Column="1" Text="{Binding CreatedText}" FontSize="10"
                                                Foreground="{DynamicResource TimeBrush}" VerticalAlignment="Center"/>
-                                    <Button Grid.Column="2" Classes="ghost" Content="编辑" Padding="8,2" Margin="4,0,0,0"
+                                    <Button Grid.Column="2" Classes="ghost compact" Content="编辑" Margin="4,0,0,0"
                                             Command="{Binding $parent[ListBox].DataContext.EditCommand}"
                                             CommandParameter="{Binding}"/>
-                                    <Button Grid.Column="3" Classes="ghost" Content="删除" Padding="8,2" Margin="4,0,0,0"
+                                    <Button Grid.Column="3" Classes="ghost compact" Content="删除" Margin="4,0,0,0"
                                             Foreground="{DynamicResource DangerBrush}"
                                             Command="{Binding $parent[ListBox].DataContext.DeleteCommand}"
                                             CommandParameter="{Binding}"/>
@@ -52,7 +53,8 @@
                                 <TextBlock Grid.Row="1" Text="{Binding Content}" FontSize="13" TextWrapping="Wrap"
                                            Margin="0,6,0,0" Foreground="{DynamicResource TextMainBrush}"
                                            IsVisible="{Binding !IsEditing}"/>
-                                <StackPanel Grid.Row="2" Margin="0,6,0,0" IsVisible="{Binding IsEditing}">
+                                <StackPanel Grid.Row="2" Margin="0,6,0,0" IsVisible="{Binding IsEditing}"
+                                            motion:UiMotion.IsEnabled="True">
                                     <TextBox Text="{Binding Draft}" TextWrapping="Wrap" MinHeight="64"
                                              AcceptsReturn="True" FontSize="13"/>
                                     <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
@@ -71,14 +73,15 @@
             </ListBox>
         </Border>
 
-        <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto" Margin="0,16,0,0">
-            <TextBox Grid.Column="0" Text="{Binding NewMemoryText}" PlaceholderText="手动新增一条共享记忆…"
+        <Grid Grid.Row="2" RowDefinitions="Auto,Auto" Margin="0,16,0,0">
+            <TextBox Text="{Binding NewMemoryText}" PlaceholderText="手动新增一条共享记忆…"
                      VerticalContentAlignment="Center"/>
-            <Button Grid.Column="1" Classes="primary" Content="新增" Margin="8,0,0,0"
-                    Command="{Binding AddCommand}"/>
-            <Button Grid.Column="2" Classes="ghost" Content="清空共享记忆" Margin="6,0,0,0"
-                    Foreground="{DynamicResource DangerBrush}"
-                    Command="{Binding ClearCommand}"/>
+            <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+                <Button Classes="primary" Content="新增" Command="{Binding AddCommand}"/>
+                <Button Classes="ghost" Content="清空共享记忆"
+                        Foreground="{DynamicResource DangerBrush}"
+                        Command="{Binding ClearCommand}"/>
+            </StackPanel>
         </Grid>
     </Grid>
 </Window>

@@ -2,6 +2,7 @@
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:conv="using:ChatApp.UI.Converters"
+        xmlns:motion="using:ChatApp.UI.Behaviors"
         Title="{Binding WindowTitle}" Height="820" Width="1280"
         MinHeight="600" MinWidth="960"
         WindowStartupLocation="CenterScreen"
@@ -60,26 +61,28 @@
               </Grid>
             </Button>
             <Button Classes="nav" ToolTip.Tip="帮助与支持" Command="{Binding ShowDeveloperHelpCommand}">
-              <Border Width="24" Height="24" Background="{DynamicResource NavIconBrush}">
+              <Border Width="24" Height="24" Background="{DynamicResource NavIconBrush}"
+                      HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Border.OpacityMask>
                   <ImageBrush Source="/Assets/Icons/nav-help.png" Stretch="Uniform"/>
                 </Border.OpacityMask>
               </Border>
             </Button>
           </StackPanel>
-          <TextBlock Grid.Row="2" Text="v1.4.6" Foreground="{DynamicResource TimeBrush}" FontSize="10"
+          <TextBlock Grid.Row="2" Text="v1.4.7" Foreground="{DynamicResource TimeBrush}" FontSize="10"
                      HorizontalAlignment="Center" Margin="0,0,0,12"/>
         </Grid>
       </Border>
 
       <Border Grid.Column="1" Width="350" Background="{DynamicResource ListPaneBrush}" BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,0,1,0"
               IsVisible="{Binding MiddleView, Converter={StaticResource Null2Vis}}">
-        <ContentControl Content="{Binding MiddleView}"/>
+        <ContentControl Content="{Binding MiddleView}" motion:UiMotion.IsEnabled="True"/>
       </Border>
 
       <Grid Grid.Column="2">
-        <ContentControl Content="{Binding RightView}"/>
-        <Border IsVisible="{Binding RightView, Converter={StaticResource InverseNull2Vis}}">
+        <ContentControl Content="{Binding RightView}" motion:UiMotion.IsEnabled="True"/>
+        <Border IsVisible="{Binding RightView, Converter={StaticResource InverseNull2Vis}}"
+                motion:UiMotion.IsEnabled="True">
           <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
             <Border Width="76" Height="76" CornerRadius="22" Background="{DynamicResource AccentSoftBrush}" HorizontalAlignment="Center">
               <TextBlock Text="AI" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"
@@ -90,7 +93,8 @@
         </Border>
       </Grid>
     </Grid>
-    <Grid IsVisible="{Binding IsDeveloperHelpOpen}" Background="#66000000" Panel.ZIndex="10">
+    <Grid IsVisible="{Binding IsDeveloperHelpOpen}" Background="#66000000" Panel.ZIndex="10"
+          motion:UiMotion.IsEnabled="True">
       <Border Classes="floating" Padding="24" Width="440" MaxWidth="440" HorizontalAlignment="Center" VerticalAlignment="Center">
         <StackPanel>
           <TextBlock Text="开发者社交账户" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,12"/>
@@ -111,8 +115,8 @@
                     <TextBlock Text="{Binding Label}" FontSize="13" FontWeight="Medium"/>
                     <TextBlock Text="{Binding Url}" FontSize="11" Foreground="{DynamicResource TextSubBrush}" TextWrapping="Wrap"/>
                   </StackPanel>
-                  <Button Grid.Column="2" Content="打开" Command="{Binding $parent[Window].DataContext.OpenDeveloperSocialCommand}" CommandParameter="{Binding}" Margin="8,0,4,0" Padding="8,2"/>
-                  <Button Grid.Column="3" Content="复制" Command="{Binding $parent[Window].DataContext.CopyDeveloperSocialCommand}" CommandParameter="{Binding CopyText}" IsVisible="{Binding CopyText, Converter={StaticResource Null2Vis}}" Padding="8,2"/>
+                  <Button Grid.Column="2" Content="打开" Command="{Binding $parent[Window].DataContext.OpenDeveloperSocialCommand}" CommandParameter="{Binding}" Margin="8,0,4,0" Padding="10,6" VerticalAlignment="Center"/>
+                  <Button Grid.Column="3" Content="复制" Command="{Binding $parent[Window].DataContext.CopyDeveloperSocialCommand}" CommandParameter="{Binding CopyText}" IsVisible="{Binding CopyText, Converter={StaticResource Null2Vis}}" Padding="10,6" VerticalAlignment="Center"/>
                 </Grid>
               </DataTemplate>
             </ItemsControl.ItemTemplate>

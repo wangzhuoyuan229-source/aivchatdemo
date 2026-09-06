@@ -15,6 +15,14 @@ public interface IChatHistoryService
 
     Task<Conversation?> GetConversationAsync(int id, CancellationToken ct = default);
 
+    /// <summary>Updates the narrative label of a private conversation without changing its route.</summary>
+    Task<Conversation> UpdatePrivateSceneAsync(
+        int conversationId,
+        string sceneName,
+        string location,
+        CancellationToken ct = default) =>
+        Task.FromException<Conversation>(new NotSupportedException("该历史服务不支持私聊场景更新。"));
+
     /// <summary>
     /// Returns up to <paramref name="limit"/> messages in ascending order. When
     /// <paramref name="beforeId"/> is set, only messages older than that id are

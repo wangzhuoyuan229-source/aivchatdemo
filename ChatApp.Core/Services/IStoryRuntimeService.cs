@@ -21,6 +21,7 @@ public interface IStoryRuntimeService
     Task<DialogueTurn?> FindOpenTurnAsync(int storySessionId, CancellationToken ct = default);
     Task<DialogueTurn> AttachOpenTurnAsync(int storySessionId, int conversationId, CancellationToken ct = default);
     Task AttachUserMessageAsync(int dialogueTurnId, int userMessageId, CancellationToken ct = default);
+    Task<bool> HasTimeAdvanceAsync(int dialogueTurnId, CancellationToken ct = default) => Task.FromResult(false);
     Task<NarrativeTimeAdvanceProposal?> PreviewTimeCueAsync(
         int dialogueTurnId,
         string text,

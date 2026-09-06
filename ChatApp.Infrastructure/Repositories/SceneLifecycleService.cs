@@ -60,6 +60,12 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
             ?? throw new InvalidOperationException("主私聊不存在。");
         if (parent.Type != ConversationType.Private || parent.RoleId != request.MainRoleId)
             throw new InvalidOperationException("自动场景只能从匹配主角色的私聊创建。");
+        var pendingGuests = await MaterializePendingRolesAsync(db, request.PendingGuests, ct);
+        var allGuests = request.Guests
+            .Concat(pendingGuests)
+            .GroupBy(guest => guest.RoleId)
+            .Select(group => group.Last())
+            .ToList();
 
         var story = parent.StorySessionId is int storyId
             ? await db.StorySessions.FirstOrDefaultAsync(item => item.Id == storyId, ct)
@@ -110,12 +116,14 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
         db.SceneSessions.Add(scene);
         await db.SaveChangesAsync(ct);
 
-        var guestIds = request.Guests.Select(item => item.RoleId).Distinct().ToList();
+        var guestIds = allGuests.Select(item => item.RoleId).Distinct().ToList();
+        if (await db.Roles.CountAsync(role => guestIds.Contains(role.Id), ct) != guestIds.Count)
+            throw new InvalidOperationException("场景包含不存在的参与角色。");
         var guestNames = await db.Roles.AsNoTracking()
             .Where(role => guestIds.Contains(role.Id))
             .ToDictionaryAsync(role => role.Id, role => role.Name, ct);
         var participantNames = new[] { mainRole.Name }
-            .Concat(request.Guests.Select(item => guestNames.GetValueOrDefault(item.RoleId, $"角色 #{item.RoleId}")))
+            .Concat(allGuests.Select(item => guestNames.GetValueOrDefault(item.RoleId, $"角色 #{item.RoleId}")))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         var title = NarrativeDisplay.FormatSceneTitle(
@@ -144,7 +152,7 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
         {
             (mainRole.Id, SceneParticipantSource.MainRole)
         };
-        participantMap.AddRange(request.Guests);
+        participantMap.AddRange(allGuests);
         var distinct = participantMap.GroupBy(x => x.RoleId).Select(g => g.First()).ToList();
         var participantRoles = await db.Roles
             .Where(role => distinct.Select(item => item.RoleId).Contains(role.Id))
@@ -315,73 +323,207 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
         SceneTransitionRequest request,
         CancellationToken ct = default)
     {
-        int parentConversationId;
-        int mainRoleId;
-        int sourceMessageIdThrough;
-        List<(int RoleId, SceneParticipantSource Source)> nextGuests;
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var current = await RequireAutoSceneAsync(db, request.CurrentConversationId, ct);
+        var session = await db.SceneSessions.SingleAsync(item => item.Id == current.SceneSessionId, ct);
+        var story = await RequireStoryAsync(db, current, ct);
+        var pendingGuests = await MaterializePendingRolesAsync(db, request.PendingGuests, ct);
+        var entering = request.EnteringGuests
+            .Concat(pendingGuests)
+            .Where(guest => guest.RoleId != session.MainRoleId)
+            .GroupBy(guest => guest.RoleId)
+            .Select(group => group.Last())
+            .ToList();
+        var enteringIds = entering.Select(guest => guest.RoleId).ToList();
+        if (await db.Roles.CountAsync(role => enteringIds.Contains(role.Id), ct) != enteringIds.Count)
+            throw new InvalidOperationException("场景变更包含不存在的参与角色。");
 
-        await using (var db = await _factory.CreateDbContextAsync(ct))
+        var members = await db.ConversationMembers
+            .Where(member => member.ConversationId == current.Id)
+            .ToListAsync(ct);
+        var participants = await db.SceneSessionParticipants
+            .Where(participant => participant.SceneSessionId == session.Id)
+            .ToListAsync(ct);
+        var roles = await db.Roles
+            .Where(role => enteringIds.Contains(role.Id))
+            .ToDictionaryAsync(role => role.Id, ct);
+        var now = DateTime.UtcNow;
+
+        foreach (var roleId in request.LeavingRoleIds.Distinct().Where(id => id != session.MainRoleId))
         {
-            var current = await RequireAutoSceneAsync(db, request.CurrentConversationId, ct);
-            var session = await db.SceneSessions.AsNoTracking()
-                .SingleAsync(item => item.Id == current.SceneSessionId, ct);
-            parentConversationId = session.ParentConversationId;
-            mainRoleId = session.MainRoleId;
-            sourceMessageIdThrough = await db.Messages
-                .Where(message => message.ConversationId == current.Id)
-                .MaxAsync(message => (int?)message.Id, ct) ?? current.SceneSourceMessageIdThrough ?? 0;
-
-            var leaving = request.LeavingRoleIds.ToHashSet();
-            var existing = await db.ConversationMembers
-                .Where(member => member.ConversationId == current.Id &&
-                                 member.Presence == SceneParticipantPresence.Present &&
-                                 member.RoleId != mainRoleId &&
-                                 !leaving.Contains(member.RoleId))
-                .OrderBy(member => member.DisplayOrder)
-                .Select(member => new { member.RoleId, member.EntrySource })
-                .ToListAsync(ct);
-            nextGuests = existing
-                .Select(member => (member.RoleId, member.EntrySource))
-                .Concat(request.EnteringGuests)
-                .Where(guest => guest.RoleId != mainRoleId && !leaving.Contains(guest.RoleId))
-                .GroupBy(guest => guest.RoleId)
-                .Select(group => group.Last())
-                .ToList();
-
-            var nextRoleIds = nextGuests.Select(guest => guest.RoleId).ToList();
-            var existingRoleCount = await db.Roles.CountAsync(role => nextRoleIds.Contains(role.Id), ct);
-            if (existingRoleCount != nextRoleIds.Count)
-                throw new InvalidOperationException("新场景包含不存在的参与角色。");
-
-            var preservedHiddenRoles = await db.Roles
-                .Where(role => nextRoleIds.Contains(role.Id) &&
-                               role.IsHiddenSceneRole &&
-                               role.CreatedForSceneSessionId == session.Id)
-                .ToListAsync(ct);
-            foreach (var role in preservedHiddenRoles)
-                role.CreatedForSceneSessionId = null;
-            await db.SaveChangesAsync(ct);
+            var member = members.FirstOrDefault(item => item.RoleId == roleId);
+            if (member is not null) member.Presence = SceneParticipantPresence.Left;
+            var participant = participants.FirstOrDefault(item => item.RoleId == roleId);
+            if (participant is null) continue;
+            participant.LeftAt = now;
+            participant.LeftDayIndex = story.DayIndex;
+            participant.LeftPeriod = story.Period;
+            participant.LeftMinuteOfDay = story.MinuteOfDay;
         }
 
-        var normalizedLocation = string.IsNullOrWhiteSpace(request.Location) ? "当前场景" : request.Location.Trim();
-        var normalizedSceneName = string.IsNullOrWhiteSpace(request.SceneName)
-            ? $"{normalizedLocation}交谈"
-            : request.SceneName.Trim();
-        await CloseAsync(
-            request.CurrentConversationId,
-            $"转场至{normalizedLocation}。",
-            string.IsNullOrWhiteSpace(request.Reason) ? "剧情转换到新场景" : request.Reason,
-            ct);
-        return await OpenAsync(new SceneOpenRequest(
-            parentConversationId,
-            mainRoleId,
-            nextGuests,
-            sourceMessageIdThrough,
-            normalizedLocation,
-            SceneName: normalizedSceneName), ct);
+        var nextOrder = members.Count == 0 ? 0 : members.Max(member => member.DisplayOrder) + 1;
+        foreach (var guest in entering)
+        {
+            var member = members.FirstOrDefault(item => item.RoleId == guest.RoleId);
+            if (member is null)
+            {
+                member = new ConversationMember
+                {
+                    ConversationId = current.Id,
+                    RoleId = guest.RoleId,
+                    DisplayOrder = nextOrder++,
+                    EntrySource = guest.Source,
+                    Presence = SceneParticipantPresence.Present,
+                    JoinedAt = now
+                };
+                db.ConversationMembers.Add(member);
+                members.Add(member);
+            }
+            else
+            {
+                member.Presence = SceneParticipantPresence.Present;
+                member.EntrySource = guest.Source;
+            }
+
+            var participant = participants.FirstOrDefault(item => item.RoleId == guest.RoleId);
+            if (participant is null)
+            {
+                var role = roles[guest.RoleId];
+                participant = new SceneSessionParticipant
+                {
+                    SceneSessionId = session.Id,
+                    RoleId = guest.RoleId,
+                    EntrySource = guest.Source,
+                    RoleNameSnapshot = role.Name,
+                    RoleAvatarSnapshot = role.Avatar,
+                    JoinedDayIndex = story.DayIndex,
+                    JoinedPeriod = story.Period,
+                    JoinedMinuteOfDay = story.MinuteOfDay,
+                    JoinedAt = now
+                };
+                db.SceneSessionParticipants.Add(participant);
+                participants.Add(participant);
+                if (role.IsHiddenSceneRole && role.CreatedForSceneSessionId is null)
+                    role.CreatedForSceneSessionId = session.Id;
+            }
+            else
+            {
+                participant.EntrySource = guest.Source;
+                participant.LeftAt = null;
+                participant.LeftDayIndex = null;
+                participant.LeftPeriod = null;
+                participant.LeftMinuteOfDay = null;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Location))
+        {
+            current.SceneLocation = request.Location.Trim();
+            session.Location = current.SceneLocation;
+        }
+        if (!string.IsNullOrWhiteSpace(request.SceneName))
+        {
+            current.SceneName = request.SceneName.Trim();
+            session.SceneName = current.SceneName;
+        }
+        story.Revision++;
+        story.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+        await RefreshTitleAsync(db, current, session, story, ct);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return current;
     }
 
-    public async Task<SceneCloseResult> CloseAsync(int conversationId, string summary, string reason, CancellationToken ct = default)
+    public async Task<ConversationPresentationSnapshot> GetPresentationAsync(
+        int conversationId,
+        CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var conversation = await db.Conversations.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.Id == conversationId, ct)
+            ?? throw new InvalidOperationException("会话不存在。");
+        var participants = conversation.Type == ConversationType.Private
+            ? await db.Roles.AsNoTracking()
+                .Where(role => role.Id == conversation.RoleId)
+                .Select(role => new ConversationParticipantSnapshot(role.Id, role.Name, role.Avatar, 0))
+                .ToListAsync(ct)
+            : await (from member in db.ConversationMembers.AsNoTracking()
+                     join role in db.Roles.AsNoTracking() on member.RoleId equals role.Id
+                     where member.ConversationId == conversation.Id &&
+                           member.Presence == SceneParticipantPresence.Present
+                     orderby member.DisplayOrder
+                     select new ConversationParticipantSnapshot(
+                         role.Id,
+                         role.Name,
+                         role.Avatar,
+                         member.DisplayOrder)).ToListAsync(ct);
+        return new ConversationPresentationSnapshot(
+            conversation.Id,
+            conversation.Type,
+            conversation.Origin,
+            conversation.Title,
+            conversation.SceneName,
+            conversation.SceneLocation,
+            participants);
+    }
+
+    private static async Task<IReadOnlyList<(int RoleId, SceneParticipantSource Source)>> MaterializePendingRolesAsync(
+        AppDbContext db,
+        IReadOnlyList<PendingSceneRoleDraft>? drafts,
+        CancellationToken ct)
+    {
+        if (drafts is null || drafts.Count == 0)
+            return Array.Empty<(int RoleId, SceneParticipantSource Source)>();
+
+        var result = new List<(int RoleId, SceneParticipantSource Source)>();
+        foreach (var draft in drafts
+                     .Where(item => !string.IsNullOrWhiteSpace(item.Name))
+                     .GroupBy(item => item.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+                     .Select(group => group.First()))
+        {
+            var name = draft.Name.Trim();
+            var role = await db.Roles.FirstOrDefaultAsync(
+                item => item.Name.ToLower() == name.ToLower(),
+                ct);
+            if (role is null)
+            {
+                role = new Role
+                {
+                    Name = name,
+                    Avatar = draft.Avatar,
+                    Description = "由当前角色知识库建立的临时场景角色",
+                    Background = draft.Background,
+                    UserPersona = draft.UserPersona,
+                    IsHiddenSceneRole = true,
+                    SceneSourceDocumentIds = MessageCitations.Format(draft.SourceDocumentIds),
+                    PromptTemplateVersion = Role.CurrentPromptTemplateVersion
+                };
+                db.Roles.Add(role);
+                await db.SaveChangesAsync(ct);
+            }
+            foreach (var groupId in draft.KnowledgeGroupIds.Where(id => id > 0).Distinct())
+            {
+                if (!await db.RoleKnowledgeGroups.AnyAsync(
+                        binding => binding.RoleId == role.Id && binding.KnowledgeGroupId == groupId,
+                        ct))
+                {
+                    db.RoleKnowledgeGroups.Add(new RoleKnowledgeGroup
+                    {
+                        RoleId = role.Id,
+                        KnowledgeGroupId = groupId
+                    });
+                }
+            }
+            result.Add((role.Id, draft.Source));
+        }
+        await db.SaveChangesAsync(ct);
+        return result;
+    }
+
+    public async Task<SceneCloseResult> CloseAsync(int conversationId, string summary, string reason,
+        CancellationToken ct = default, string? destinationLocation = null)
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -462,6 +604,12 @@ public sealed class SceneLifecycleService : ISceneLifecycleService
 
         var parent = await db.Conversations.SingleAsync(c => c.Id == session.ParentConversationId, ct);
         parent.UpdatedAt = DateTime.UtcNow;
+        if (!string.IsNullOrWhiteSpace(destinationLocation) && destinationLocation != "当前场景" &&
+            !destinationLocation.Trim().Equals(parent.SceneLocation, StringComparison.OrdinalIgnoreCase))
+        {
+            parent.SceneLocation = destinationLocation.Trim();
+            parent.SceneName = parent.SceneLocation + "交谈";
+        }
         var sceneTurns = await db.DialogueTurns
             .Where(turn => turn.SceneSessionId == session.Id)
             .ToListAsync(ct);
