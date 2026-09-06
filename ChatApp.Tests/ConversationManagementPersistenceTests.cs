@@ -371,8 +371,8 @@ public class ConversationManagementPersistenceTests
             var hits = await memory.RecallSharedAsync("共同经历");
 
             Assert.Equal(2, hits.Count);
-            Assert.Equal(new[] { "阿澄", "林溪" },
-                hits.Select(hit => hit.Record.Metadata["sourceRoleName"]).OrderBy(name => name));
+            Assert.Contains(hits, hit => hit.Record.Metadata["sourceRoleName"] == "阿澄");
+            Assert.Contains(hits, hit => hit.Record.Metadata["sourceRoleName"] == "林溪");
             Assert.Equal(2, (await memory.ListAllAsync()).Count);
 
             var forgotten = (await memory.ListAllAsync()).Single(entry => entry.RoleId == 1);
