@@ -17,9 +17,11 @@ public enum ChatThinkingEffort
 /// <summary>User-configured AI service parameters (BYOK model).</summary>
 public class AiSettings
 {
-    public const int CurrentModelProfileVersion = 2;
+    public const int CurrentModelProfileVersion = 3;
 
     public const string LegacySiliconFlowEmbeddingModel = "BAAI/bge-m3";
+
+    public const string PreviousDefaultEmbeddingModel = "Qwen/Qwen3-Embedding-0.6B";
 
     public const string LegacySiliconFlowVisionModel = "Qwen/Qwen3-VL-32B-Instruct";
 
@@ -29,7 +31,7 @@ public class AiSettings
 
     public const string DeepSeekOfficialChatModel = "deepseek-v4-flash";
 
-    public const string DefaultEmbeddingModel = "Qwen/Qwen3-Embedding-0.6B";
+    public const string DefaultEmbeddingModel = "Qwen/Qwen3-Embedding-4B";
 
     public const string DefaultVisionModel = "Qwen/Qwen3-VL-8B-Instruct";
 
@@ -322,12 +324,14 @@ public class AiSettings
             string.Equals(ChatModel?.Trim(), DefaultChatModel, StringComparison.OrdinalIgnoreCase);
 
         if (isLegacySiliconFlowRecommendation &&
-            string.Equals(EmbeddingModel?.Trim(), LegacySiliconFlowEmbeddingModel, StringComparison.OrdinalIgnoreCase))
+            (ModelProfileVersion < 2 &&
+             string.Equals(EmbeddingModel?.Trim(), LegacySiliconFlowEmbeddingModel, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(EmbeddingModel?.Trim(), PreviousDefaultEmbeddingModel, StringComparison.OrdinalIgnoreCase)))
         {
             EmbeddingModel = DefaultEmbeddingModel;
         }
 
-        if (isLegacySiliconFlowRecommendation &&
+        if (ModelProfileVersion < 2 && isLegacySiliconFlowRecommendation &&
             string.Equals(VisionModel?.Trim(), LegacySiliconFlowVisionModel, StringComparison.OrdinalIgnoreCase))
         {
             VisionProviderPreset = VisionProviderPreset.SiliconFlow;

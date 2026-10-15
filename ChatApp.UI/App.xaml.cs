@@ -55,13 +55,15 @@ public partial class App : Application
         {
             var window = _host.Services.GetRequiredService<MainWindow>();
             desktop.MainWindow = window;
-            window.DataContext = _host.Services.GetRequiredService<MainViewModel>();
             window.Show();
 
             try
             {
                 await InfrastructureModule.InitializeAsync(_host.Services);
-                var mainViewModel = (MainViewModel)window.DataContext;
+                // View-model dependencies may create the vector table. The EF
+                // schema must exist before those dependencies are constructed.
+                var mainViewModel = _host.Services.GetRequiredService<MainViewModel>();
+                window.DataContext = mainViewModel;
                 await mainViewModel.InitializeAsync();
                 _ = RunBackgroundIndexingAsync(mainViewModel);
             }

@@ -4,6 +4,16 @@ namespace ChatApp.Core.Services;
 
 public interface ISceneDirectorService
 {
+    /// <summary>Suggests a possible next interaction, without asserting that it happened.</summary>
+    Task<SceneTurnPlan?> ProposePrivateAsync(
+        Conversation conversation, Role mainRole, string userText, CancellationToken ct = default) =>
+        Task.FromResult<SceneTurnPlan?>(null);
+
+    /// <summary>Suggests new participants for an existing automatic scene without admitting them.</summary>
+    Task<SceneTurnPlan?> ProposeSceneAsync(
+        Conversation conversation, string userText, CancellationToken ct = default) =>
+        Task.FromResult<SceneTurnPlan?>(null);
+
     Task<SceneDecision> AnalyzePrivateAsync(Conversation conversation, Role mainRole, string userText, CancellationToken ct = default);
     Task<SceneTurnPlan> PlanPrivateAsync(
         Conversation conversation,

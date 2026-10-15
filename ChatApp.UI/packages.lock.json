@@ -760,7 +760,8 @@
           "Microsoft.SemanticKernel": "[1.71.0, )",
           "Microsoft.SemanticKernel.Connectors.OpenAI": "[1.71.0, )",
           "PdfPig": "[0.1.9, )",
-          "SkiaSharp": "[2.88.9, )"
+          "SkiaSharp": "[2.88.9, )",
+          "TinyPinyin": "[1.1.0, )"
         }
       },
       "chatapp.core": {
@@ -863,6 +864,12 @@
           "SQLite": "3.53.4",
           "SQLitePCLRaw.config.e_sqlite3": "3.0.5"
         }
+      },
+      "TinyPinyin": {
+        "type": "CentralTransitive",
+        "requested": "[1.1.0, )",
+        "resolved": "1.1.0",
+        "contentHash": "pwe99NXsWkSeJdOwzcweorlyoB2frOlTU37QwzmnnxfRT5vRENXm4UOl5g4Nxq5V9lYOBWK1mZIozFfIlDVjYA=="
       }
     }
   }

@@ -20,7 +20,7 @@ public partial class SettingsViewModel : ViewModelBase
 {
     public const string NoEmbeddingPreset = "未配置";
     public const string AlibabaEmbeddingPreset = "阿里云百炼（推荐 · text-embedding-v4）";
-    public const string SiliconFlowEmbeddingPreset = "SiliconFlow（Qwen3-Embedding-0.6B）";
+    public const string SiliconFlowEmbeddingPreset = "SiliconFlow（Qwen3-Embedding-4B）";
     public const string OpenAiEmbeddingPreset = "OpenAI（text-embedding-3-small）";
     public const string CustomEmbeddingPreset = "自定义远程服务";
     public const string SecretConfiguredPlaceholder = "已配置";
@@ -319,7 +319,7 @@ public partial class SettingsViewModel : ViewModelBase
             {
                 VisionProviderPresetName = VisionPresetNames.SiliconFlow;
             }
-            ProviderHint = "已识别为 SiliconFlow 统一API（DeepSeek-V4-Flash + Qwen3-Embedding-0.6B + Qwen3-VL-8B），单Key单端点已自动填充 ✓";
+            ProviderHint = "已识别为 SiliconFlow 统一API（DeepSeek-V4-Flash + Qwen3-Embedding-4B + Qwen3-VL-8B），单Key单端点已自动填充 ✓";
             return;
         }
         ProviderHint = provider == "DeepSeek"

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using ChatApp.AI.SemanticKernel;
 using ChatApp.Core.Models;
 using ChatApp.Core.Services;
@@ -147,18 +148,43 @@ public sealed class GroupParticipantTimeSnapshotTests
         public List<string> FinalInstructions { get; } = [];
         public IReadOnlyDictionary<string, object?> Attributes { get; } = new Dictionary<string, object?>();
         public Task<IReadOnlyList<ChatMessageContent>> GetChatMessageContentsAsync(ChatHistory h,
-            PromptExecutionSettings? s = null, Kernel? k = null, CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("This scenario must not make a utility model request.");
+            PromptExecutionSettings? s = null, Kernel? k = null, CancellationToken cancellationToken = default)
+        {
+            if (h[0].Content?.StartsWith("你是行为规则核验器", StringComparison.Ordinal) == true)
+                return Task.FromResult<IReadOnlyList<ChatMessageContent>>([new(AuthorRole.Assistant,
+                    BehaviorVerdictFixture.Accept(h))]);
+            if (h[0].Content?.StartsWith("你是封闭证据蕴含核验器", StringComparison.Ordinal) == true ||
+                h[0].Content?.StartsWith("你是单项事实覆盖核验器", StringComparison.Ordinal) == true ||
+                h[0].Content?.StartsWith("你是候选全文覆盖核验器", StringComparison.Ordinal) == true)
+            {
+                using var payload = JsonDocument.Parse(h.Last().Content!);
+                return Task.FromResult<IReadOnlyList<ChatMessageContent>>([new(AuthorRole.Assistant,
+                    JsonSerializer.Serialize(new
+                    {
+                        items = payload.RootElement.GetProperty("items").EnumerateArray().Select(item => BehaviorVerdictFixture.ForItem(item, true, "测试候选符合审核要求。")).ToArray()
+                    }))]);
+            }
+            if (h.Any(message => message.Content?.StartsWith("[事实蕴含复核]", StringComparison.Ordinal) == true))
+                return Task.FromResult<IReadOnlyList<ChatMessageContent>>(
+                    [new ChatMessageContent(AuthorRole.Assistant, SegmentLedgerFixture.NonFacts(h))]);
+            if (h.Any(message => message.Role == AuthorRole.System &&
+                message.Content?.Contains("[回复质量审查]", StringComparison.Ordinal) == true))
+                return Task.FromResult<IReadOnlyList<ChatMessageContent>>(
+                    [new ChatMessageContent(AuthorRole.Assistant, "{\"valid\":true,\"violations\":[],\"facts\":[]}")]);
+            throw new InvalidOperationException("This scenario must not make any other utility model request.");
+        }
         public async IAsyncEnumerable<StreamingChatMessageContent> GetStreamingChatMessageContentsAsync(ChatHistory h,
             PromptExecutionSettings? s = null, Kernel? k = null,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            Assert.Equal(AuthorRole.System, h.Last().Role);
-            FinalInstructions.Add(h.Last().Content ?? "");
+            Assert.Equal(AuthorRole.User, h.Last().Role);
+            var instructions = Assert.Single(h, message => message.Role == AuthorRole.System);
+            Assert.Same(h[0], instructions);
+            FinalInstructions.Add(instructions.Content ?? "");
             await Task.Yield();
             // A later speaker must not produce a second time dialog even if its
             // scripted response repeats the time the user declined.
-            yield return new StreamingChatMessageContent(AuthorRole.Assistant, "现在下午14:30。她继续核对手边的文件。");
+            yield return new StreamingChatMessageContent(AuthorRole.Assistant, "（现在下午14:30。她继续核对手边的文件。）");
         }
     }
 

@@ -21,6 +21,9 @@ public static class NarrativeEventText
     private static readonly Regex Negation = new(@"没有|并未|尚未|还没|不要|不能|不会|(?<!分|告|区|差)别(?!处)");
 
     private static readonly Regex Conditional = new(@"如果|假如|假设|要是|倘若|万一");
+    private static readonly Regex WaitingCondition = new(
+        @"(?:等(?!到了|待了|候了|了)(?:待|候)?|(?<!接|招)待|缺(?:少)?|欠缺|(?:还|仍|尚|只)差)(?!了)[^。！？!?，,；;（）()\r\n]{0,32}" +
+        @"(?:到场|入场|抵达|到达|进来|走进|进入|来到|回来|回到|过来|离开|返回|来了|到了)");
     private static readonly Regex CurrentBoundary = new(@"现在|此刻|眼下|这时|但|然而|不过");
     private static readonly Regex QuotedReference = new(
         @"回忆|回想|想起|记得|引用|读到|写着|写道|听到|提到|提及|这句话|这段话|一词|字样|台词|例句");
@@ -73,18 +76,28 @@ public static class NarrativeEventText
                         (resumesCurrent || !Historical.IsMatch(clause[..reset.Index])) &&
                         (NonCurrent.IsMatch(clause[..reset.Index]) || Negation.IsMatch(clause[..reset.Index]))
                         ? clause[reset.Index..] : clause;
-                    var scopedNonCurrent = NonCurrent.IsMatch(observed);
+                    var waitingCondition = WaitingCondition.Match(observed);
+                    var scopedNonCurrent = NonCurrent.IsMatch(observed) || waitingCondition.Success;
                     historicalScope |= Historical.IsMatch(observed);
                     nonCurrentScope |= historicalScope;
                     if (scopedNonCurrent || Negation.IsMatch(observed))
                     {
+                        // "A entered and waits for B to arrive" establishes A,
+                        // while B's arrival and its following dependent actions
+                        // remain future. Keep only the completed leading clause.
+                        if (waitingCondition.Success && !nonCurrentScope)
+                        {
+                            var currentPrefix = observed[..waitingCondition.Index].Trim();
+                            if (currentPrefix.Length > 0 && !NonCurrent.IsMatch(currentPrefix) &&
+                                !Negation.IsMatch(currentPrefix)) result.Add(currentPrefix);
+                        }
                         if (result.Count > sentenceStart && Regex.IsMatch(result[^1],
                                 @"^(?:半|[\d零〇一二两三四五六七八九十百千]+)\s*(?:小时|分钟|天)(?:后|以后)$"))
                             result.RemoveAt(result.Count - 1);
                         // A negation scopes its own clause. Plans and recollections can
                         // govern following clauses until a current-action boundary.
                         nonCurrentScope |= scopedNonCurrent;
-                        conditionalScope |= Conditional.IsMatch(observed);
+                        conditionalScope |= Conditional.IsMatch(observed) || waitingCondition.Success;
                         continue;
                     }
                     if (!nonCurrentScope) result.Add(observed);

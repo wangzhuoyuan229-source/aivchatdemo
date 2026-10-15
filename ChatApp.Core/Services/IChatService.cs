@@ -14,6 +14,8 @@ public interface IChatService
     /// <paramref name="confirmSceneOpenAsync"/> is invoked before an automatic scene is created and
     /// <paramref name="confirmTimeAdvanceAsync"/> before narrative time changes; null rejects the
     /// corresponding proposal so headless callers cannot bypass confirmation.</summary>
+    /// <exception cref="SceneReplyFailedException">A confirmed scene was created but its first reply failed;
+    /// enter the exception's scene conversation to continue without losing the confirmed state.</exception>
     Task<Message> SendAsync(
         int conversationId,
         string userText,

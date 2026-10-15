@@ -36,6 +36,7 @@ public class EmbeddingRetrievalIsolationTests
 
         Assert.Empty(hits);
         Assert.Equal(0, embedding.EmbedCalls);
+        Assert.Equal(0, embedding.QueryCalls);
     }
 
     [Fact]
@@ -69,7 +70,8 @@ public class EmbeddingRetrievalIsolationTests
         var hits = await service.RecallSharedAsync("当前模型的记忆");
 
         Assert.Empty(hits);
-        Assert.Equal(1, embedding.EmbedCalls);
+        Assert.Equal(0, embedding.EmbedCalls);
+        Assert.Equal(1, embedding.QueryCalls);
         Assert.Equal(profile, vectors.LastRequiredProfile);
     }
 
@@ -96,6 +98,13 @@ public class EmbeddingRetrievalIsolationTests
     private sealed class CountingEmbeddingService : IEmbeddingService
     {
         public int EmbedCalls { get; private set; }
+        public int QueryCalls { get; private set; }
+
+        public Task<float[]> EmbedQueryAsync(string text, CancellationToken ct = default)
+        {
+            QueryCalls++;
+            return Task.FromResult(new[] { 1f, 0f });
+        }
 
         public Task<float[]> EmbedAsync(string text, CancellationToken ct = default)
         {

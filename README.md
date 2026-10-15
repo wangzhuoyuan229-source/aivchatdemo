@@ -1,3 +1,7 @@
+> 2026-10-15 本次本地 WIP 提交授权：本阶段工作尚未结束，状态 PAUSED_BY_USER；仅保存本次后端与交接工作。运行、构建、测试、API 与正式验收继续暂停；不 push、tag、安装或发布 release。服务故障为用户反馈，未独立证明根因；旧失败及权限原文均保留。
+
+当前接续入口：[DEEPSEEK_HARNESS.md](DEEPSEEK_HARNESS.md)、[非 UI 交接](docs/scene-autonomy-v2-codex-handoff.md)。
+
 # AI 角色扮演聊天应用 (ChatApp)
 
 > .NET 8 + Avalonia 跨平台桌面应用 | Semantic Kernel AI 引擎 | EF Core + SQLite 持久化

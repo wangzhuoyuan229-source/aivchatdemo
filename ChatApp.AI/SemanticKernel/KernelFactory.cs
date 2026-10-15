@@ -1,7 +1,10 @@
 using System.Net.Http;
+using System.ClientModel;
+using System.ClientModel.Primitives;
 using ChatApp.Core.Settings;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.Connectors.OpenAI;
+using OpenAI;
 
 namespace ChatApp.AI.SemanticKernel;
 
@@ -27,7 +30,7 @@ public static class KernelFactory
 
         // Defense in depth: legacy databases or callers outside the settings UI
         // must never re-enable local inference by supplying a loopback endpoint.
-        var chatClient = chatHttpClient ?? CreateHttpClient(settings.ApiBaseUrl, requestTimeout);
+        var chatClient = chatHttpClient ?? CreateChatHttpClient(settings.ApiBaseUrl, requestTimeout);
         if (chatHttpClient is not null)
         {
             chatHttpClient.BaseAddress ??= NormalizeEndpoint(settings.ApiBaseUrl);
@@ -36,7 +39,26 @@ public static class KernelFactory
         }
 
         var builder = Kernel.CreateBuilder();
-        builder.AddOpenAIChatCompletion(settings.ChatModel, settings.ApiKey, httpClient: chatClient);
+        if (UsesSiliconFlowDeepSeekV4Flash(settings))
+        {
+            // SK does not forward arbitrary ExtensionData to ChatCompletionOptions.
+            // Apply the provider switch after SDK serialization, using the same
+            // pooled/caller-owned transport and its existing timeout.
+            var options = new OpenAIClientOptions
+            {
+                Endpoint = NormalizeEndpoint(chatClient.BaseAddress!.ToString()),
+                Transport = new HttpClientPipelineTransport(chatClient),
+                RetryPolicy = new ClientRetryPolicy(maxRetries: 0),
+                NetworkTimeout = Timeout.InfiniteTimeSpan
+            };
+            options.AddPolicy(new SiliconFlowChatRequestPolicy(), PipelinePosition.PerCall);
+            builder.AddOpenAIChatCompletion(settings.ChatModel,
+                new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options));
+        }
+        else
+        {
+            builder.AddOpenAIChatCompletion(settings.ChatModel, settings.ApiKey, httpClient: chatClient);
+        }
         if (!string.IsNullOrWhiteSpace(settings.EmbeddingModel))
         {
             var embeddingApiKey = ResolveEmbeddingApiKey(settings);
@@ -128,11 +150,27 @@ public static class KernelFactory
 
     internal static bool UsesSiliconFlowDeepSeekV4Flash(AiSettings settings) =>
         Uri.TryCreate(settings.ApiBaseUrl, UriKind.Absolute, out var endpoint) &&
-        endpoint.Host.EndsWith("siliconflow.cn", StringComparison.OrdinalIgnoreCase) &&
+        (endpoint.Host.Equals("siliconflow.cn", StringComparison.OrdinalIgnoreCase) ||
+         endpoint.Host.EndsWith(".siliconflow.cn", StringComparison.OrdinalIgnoreCase)) &&
         string.Equals(
             settings.ChatModel.Trim(),
             AiSettings.DefaultChatModel,
             StringComparison.OrdinalIgnoreCase);
+
+    internal static HttpClient CreateChatHttpClient(string baseUrl, TimeSpan? timeout = null)
+    {
+        var endpoint = NormalizeEndpoint(baseUrl);
+        if (endpoint.Scheme != Uri.UriSchemeHttps ||
+            !endpoint.IdnHost.Equals("api.siliconflow.cn", StringComparison.OrdinalIgnoreCase) ||
+            endpoint.Port != 443)
+            return CreateHttpClient(baseUrl, timeout);
+
+        return new HttpClient(new HttpClientHandler { UseProxy = false })
+        {
+            BaseAddress = endpoint,
+            Timeout = timeout ?? TimeSpan.FromMinutes(5)
+        };
+    }
 
     internal static HttpClient CreateHttpClient(string baseUrl, TimeSpan? timeout = null) => new()
     {

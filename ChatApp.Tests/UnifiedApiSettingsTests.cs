@@ -380,6 +380,81 @@ public class UnifiedApiSettingsTests
     }
 
     [Fact]
+    public void PreviousEmbeddingRecommendationMigratesWithoutChangingIndependentCredentials()
+    {
+        var settings = new AiSettings
+        {
+            ModelProfileVersion = 2,
+            UseUnifiedApi = true,
+            ApiBaseUrl = "https://api.siliconflow.cn/v1",
+            ApiKey = "test-chat-key",
+            EmbeddingModel = "Qwen/Qwen3-Embedding-0.6B",
+            EmbeddingApiBaseUrl = "https://embedding.example.com/v1",
+            EmbeddingApiKey = "test-embedding-key",
+            VisionApiBaseUrl = "https://vision.example.com/v1",
+            VisionApiKey = "test-vision-key",
+            VisionModel = "custom-vision"
+        };
+        var oldFingerprint = EmbeddingProfile.CreateFingerprint(settings);
+
+        Assert.True(settings.MigrateToCurrentModelProfile());
+
+        Assert.Equal("Qwen/Qwen3-Embedding-4B", settings.EmbeddingModel);
+        Assert.Equal(AiSettings.CurrentModelProfileVersion, settings.ModelProfileVersion);
+        Assert.NotEqual(oldFingerprint, EmbeddingProfile.CreateFingerprint(settings));
+        Assert.Equal("test-chat-key", settings.ApiKey);
+        Assert.Equal("https://embedding.example.com/v1", settings.EmbeddingApiBaseUrl);
+        Assert.Equal("test-embedding-key", settings.EmbeddingApiKey);
+        Assert.Equal("https://vision.example.com/v1", settings.VisionApiBaseUrl);
+        Assert.Equal("test-vision-key", settings.VisionApiKey);
+        Assert.Equal("custom-vision", settings.VisionModel);
+        Assert.False(settings.MigrateToCurrentModelProfile());
+    }
+
+    [Theory]
+    [InlineData("Qwen/Qwen3-Embedding-8B")]
+    [InlineData("BAAI/bge-m3")]
+    [InlineData("custom-embedding")]
+    public void VersionTwoCustomModelSelectionsArePreserved(string model)
+    {
+        var settings = new AiSettings
+        {
+            ModelProfileVersion = 2,
+            UseUnifiedApi = true,
+            EmbeddingModel = model,
+            VisionModel = AiSettings.LegacySiliconFlowVisionModel
+        };
+
+        Assert.True(settings.MigrateToCurrentModelProfile());
+
+        Assert.Equal(model, settings.EmbeddingModel);
+        Assert.Equal(AiSettings.LegacySiliconFlowVisionModel, settings.VisionModel);
+        Assert.Equal(AiSettings.CurrentModelProfileVersion, settings.ModelProfileVersion);
+    }
+
+    [Theory]
+    [InlineData(false, "https://api.siliconflow.cn/v1", AiSettings.DefaultChatModel)]
+    [InlineData(true, "https://api.example.com/v1", AiSettings.DefaultChatModel)]
+    [InlineData(true, "https://api.siliconflow.cn/v1", "custom-chat-model")]
+    public void PreviousEmbeddingModelOutsideManagedRecommendationIsPreserved(
+        bool unified, string endpoint, string chatModel)
+    {
+        var settings = new AiSettings
+        {
+            ModelProfileVersion = 2,
+            UseUnifiedApi = unified,
+            ApiBaseUrl = endpoint,
+            ChatModel = chatModel,
+            EmbeddingModel = "Qwen/Qwen3-Embedding-0.6B"
+        };
+
+        Assert.True(settings.MigrateToCurrentModelProfile());
+
+        Assert.Equal("Qwen/Qwen3-Embedding-0.6B", settings.EmbeddingModel);
+        Assert.Equal(AiSettings.CurrentModelProfileVersion, settings.ModelProfileVersion);
+    }
+
+    [Fact]
     public void ModelProfileMigrationPreservesCustomModelsButStampsVersion()
     {
         var settings = new AiSettings

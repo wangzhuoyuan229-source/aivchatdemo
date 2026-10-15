@@ -1,10 +1,148 @@
 using ChatApp.AI.SemanticKernel;
 using ChatApp.Core.Settings;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Microsoft.SemanticKernel;
+using Microsoft.SemanticKernel.ChatCompletion;
 
 namespace ChatApp.Tests;
 
 public class KernelFactoryTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ThinkingModeReachesTheSerializedProviderRequest(bool enabled, bool streaming)
+    {
+        using var handler = new CapturingChatHandler();
+        using var client = new HttpClient(handler);
+        var settings = new AiSettings { ApiKey = "test-placeholder" };
+        var kernel = KernelFactory.Build(settings, chatHttpClient: client);
+        var history = new ChatHistory();
+        history.AddUserMessage("测试请求");
+        var execution = enabled ? KernelFactory.CreateChatExecutionSettings(settings, 0.1, maxTokens: 400) :
+            KernelFactory.CreateUtilityExecutionSettings(settings, 0.1, maxTokens: 400);
+
+        var service = kernel.GetRequiredService<IChatCompletionService>();
+        if (streaming)
+        {
+            await foreach (var _ in service.GetStreamingChatMessageContentsAsync(history, execution, kernel)) { }
+        }
+        else
+        {
+            await service.GetChatMessageContentAsync(history, execution, kernel);
+        }
+
+        using var request = JsonDocument.Parse(handler.Body!);
+        Assert.Equal(enabled, request.RootElement.GetProperty("enable_thinking").GetBoolean());
+        if (enabled) Assert.Equal("high", request.RootElement.GetProperty("reasoning_effort").GetString());
+        Assert.Equal("测试请求", request.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+        Assert.Equal(streaming, request.RootElement.TryGetProperty("stream", out var stream) && stream.GetBoolean());
+        Assert.Equal(AiSettings.DefaultChatModel, request.RootElement.GetProperty("model").GetString());
+        Assert.Equal(400, request.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.False(request.RootElement.TryGetProperty("max_completion_tokens", out _));
+        Assert.DoesNotContain("test-placeholder", handler.Body);
+        Assert.Equal("https://api.siliconflow.cn/v1/chat/completions", handler.Uri!.ToString());
+    }
+
+    [Theory]
+    [InlineData("https://api.deepseek.com/v1", "deepseek-flash")]
+    [InlineData("https://api.siliconflow.cn/v1", "Qwen/Qwen3-32B")]
+    [InlineData("https://example-siliconflow.cn/v1", "deepseek-ai/DeepSeek-V4-Flash")]
+    public async Task OtherProviderRequestsDoNotAcquireTheThinkingSwitch(string endpoint, string model)
+    {
+        using var handler = new CapturingChatHandler();
+        using var client = new HttpClient(handler);
+        var settings = new AiSettings { ApiKey = "test-placeholder", ApiBaseUrl = endpoint, ChatModel = model };
+        var kernel = KernelFactory.Build(settings, chatHttpClient: client);
+        var history = new ChatHistory();
+        history.AddUserMessage("测试");
+        await kernel.GetRequiredService<IChatCompletionService>().GetChatMessageContentAsync(history,
+            KernelFactory.CreateChatExecutionSettings(settings, 0.1), kernel);
+        using var request = JsonDocument.Parse(handler.Body!);
+        Assert.False(request.RootElement.TryGetProperty("enable_thinking", out _));
+    }
+
+    [Fact]
+    public async Task CoverageHighOverrideAndTokenLimitReachTheWireWithoutChangingUserPreferences()
+    {
+        using var handler = new CapturingChatHandler();
+        using var client = new HttpClient(handler);
+        var settings = new AiSettings { ApiKey = "test-placeholder", ThinkingEffort = ChatThinkingEffort.Off,
+            ResponseStyle = ChatResponseStyle.Concise };
+        var kernel = KernelFactory.Build(settings, chatHttpClient: client);
+        var history = new ChatHistory();
+        history.AddUserMessage("覆盖核验");
+
+        await kernel.GetRequiredService<IChatCompletionService>().GetChatMessageContentAsync(history,
+            KernelFactory.CreateChatExecutionSettings(settings, 0.1, 2048,
+                thinkingEffortOverride: ChatThinkingEffort.High), kernel);
+
+        using var request = JsonDocument.Parse(handler.Body!);
+        Assert.True(request.RootElement.GetProperty("enable_thinking").GetBoolean());
+        Assert.Equal("high", request.RootElement.GetProperty("reasoning_effort").GetString());
+        Assert.Equal(2048, request.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.False(request.RootElement.TryGetProperty("max_completion_tokens", out _));
+        Assert.Equal(ChatThinkingEffort.Off, settings.ThinkingEffort);
+        Assert.Equal(ChatResponseStyle.Concise, settings.ResponseStyle);
+    }
+
+    [Fact]
+    public async Task UtilityRequestDoesNotInheritPreviousThinkingModeOnTheSameClient()
+    {
+        using var handler = new CapturingChatHandler();
+        using var client = new HttpClient(handler);
+        var settings = new AiSettings { ApiKey = "test-placeholder" };
+        var kernel = KernelFactory.Build(settings, chatHttpClient: client);
+        var history = new ChatHistory();
+        history.AddUserMessage("测试");
+        var service = kernel.GetRequiredService<IChatCompletionService>();
+        await service.GetChatMessageContentAsync(history, KernelFactory.CreateChatExecutionSettings(settings, 0.1), kernel);
+        await service.GetChatMessageContentAsync(history, KernelFactory.CreateUtilityExecutionSettings(settings, 0.1), kernel);
+        using var request = JsonDocument.Parse(handler.Body!);
+        Assert.False(request.RootElement.GetProperty("enable_thinking").GetBoolean());
+        Assert.False(request.RootElement.TryGetProperty("reasoning_effort", out _));
+    }
+
+    private sealed class CapturingChatHandler : HttpMessageHandler
+    {
+        public string? Body { get; private set; }
+        public Uri? Uri { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Body = await request.Content!.ReadAsStringAsync(ct);
+            Uri = request.RequestUri;
+            using var json = JsonDocument.Parse(Body);
+            if (json.RootElement.TryGetProperty("stream", out var stream) && stream.GetBoolean())
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(new NetworkLikeStream(Encoding.UTF8.GetBytes("""
+                        data: {"id":"test","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":"完成"},"finish_reason":null}]}
+
+                        data: {"id":"test","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+                        data: [DONE]
+
+
+                        """))) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream") } }
+                };
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {"id":"test","object":"chat.completion","created":1,"model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"完成"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+                    """, Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private sealed class NetworkLikeStream(byte[] data) : MemoryStream(data)
+    {
+        public override bool CanSeek => false;
+    }
+
     [Fact]
     public void DefaultsPreferDeepSeekV4Flash()
     {
@@ -12,7 +150,7 @@ public class KernelFactoryTests
 
         Assert.Equal("https://api.siliconflow.cn/v1", settings.ApiBaseUrl);
         Assert.Equal("deepseek-ai/DeepSeek-V4-Flash", settings.ChatModel);
-        Assert.Equal("Qwen/Qwen3-Embedding-0.6B", settings.EmbeddingModel);
+        Assert.Equal("Qwen/Qwen3-Embedding-4B", settings.EmbeddingModel);
         Assert.Equal("Qwen/Qwen3-VL-8B-Instruct", settings.VisionModel);
     }
 

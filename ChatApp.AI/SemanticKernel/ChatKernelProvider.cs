@@ -32,7 +32,7 @@ public sealed class ChatKernelProvider
                 return (_kernel, _chatService);
 
             DisposeCurrentRuntime();
-            _httpClient = KernelFactory.CreateHttpClient(settings.ApiBaseUrl);
+            _httpClient = KernelFactory.CreateChatHttpClient(settings.ApiBaseUrl);
             _kernel = KernelFactory.Build(settings, chatHttpClient: _httpClient);
             _chatService = _kernel.GetRequiredService<IChatCompletionService>();
             _signature = signature;

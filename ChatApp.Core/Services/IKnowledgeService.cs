@@ -34,6 +34,14 @@ public interface IKnowledgeService
 
     Task<IReadOnlyList<KnowledgeChunk>> GetChunksAsync(int documentId, CancellationToken ct = default);
 
+    /// <summary>Normalizes unambiguous user mentions using bound knowledge and explicitly supplied role names.</summary>
+    Task<KnowledgeNameResolution> ResolveNamesAsync(
+        IReadOnlyCollection<int> groupIds,
+        string text,
+        IReadOnlyCollection<string>? additionalNames = null,
+        CancellationToken ct = default) =>
+        Task.FromResult(new KnowledgeNameResolution { Text = text });
+
     /// <summary>
     /// Resolves explicit role names against bound document metadata and text without
     /// relying on the vector index. This remains available while embeddings rebuild.

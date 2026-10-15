@@ -10,8 +10,11 @@ namespace ChatApp.Tests;
 
 public class ModelProfileMigrationTests
 {
-    [Fact]
-    public async Task LegacySiliconFlowRecommendationIsMigratedAndStaleVectorsAreInvalidated()
+    [Theory]
+    [InlineData(1, AiSettings.LegacySiliconFlowEmbeddingModel)]
+    [InlineData(2, AiSettings.PreviousDefaultEmbeddingModel)]
+    public async Task LegacySiliconFlowRecommendationIsMigratedAndStaleVectorsAreInvalidated(
+        int profileVersion, string embeddingModel)
     {
         var path = NewDatabasePath();
         try
@@ -44,18 +47,20 @@ public class ModelProfileMigrationTests
                 });
                 var legacy = new AiSettings
                 {
+                    ModelProfileVersion = profileVersion,
                     UseUnifiedApi = true,
                     ApiBaseUrl = "https://api.siliconflow.cn/v1",
                     ApiKey = "test-key",
                     ChatModel = AiSettings.DefaultChatModel,
-                    EmbeddingModel = AiSettings.LegacySiliconFlowEmbeddingModel,
+                    EmbeddingModel = embeddingModel,
                     VisionProviderPreset = VisionProviderPreset.SiliconFlow,
                     VisionProtocol = MultimodalApiProtocol.ChatCompletions,
                     VisionApiBaseUrl = "https://api.siliconflow.cn/v1",
-                    VisionModel = AiSettings.LegacySiliconFlowVisionModel
+                    VisionModel = profileVersion < 2
+                        ? AiSettings.LegacySiliconFlowVisionModel
+                        : AiSettings.DefaultVisionModel
                 };
                 var json = JsonSerializer.Serialize(legacy, JsonOpts);
-                json = json.Replace("\"modelProfileVersion\":2", "\"modelProfileVersion\":1");
                 db.Settings.Add(new Setting { Key = "ai", Value = json });
                 await db.SaveChangesAsync();
             }
@@ -150,6 +155,7 @@ public class ModelProfileMigrationTests
                 });
                 var custom = new AiSettings
                 {
+                    ModelProfileVersion = 2,
                     UseUnifiedApi = true,
                     ApiBaseUrl = "https://api.siliconflow.cn/v1",
                     ApiKey = "test-key",
@@ -158,7 +164,6 @@ public class ModelProfileMigrationTests
                     VisionModel = "custom-vision"
                 };
                 var json = JsonSerializer.Serialize(custom, JsonOpts);
-                json = json.Replace("\"modelProfileVersion\":2", "\"modelProfileVersion\":1");
                 db.Settings.Add(new Setting { Key = "ai", Value = json });
                 await db.SaveChangesAsync();
             }
@@ -194,8 +199,11 @@ public class ModelProfileMigrationTests
         }
     }
 
-    [Fact]
-    public async Task FullInitializeMigratesLegacyLibraryWithoutLosingBindings()
+    [Theory]
+    [InlineData(1, AiSettings.LegacySiliconFlowEmbeddingModel)]
+    [InlineData(2, AiSettings.PreviousDefaultEmbeddingModel)]
+    public async Task FullInitializeMigratesLegacyLibraryWithoutLosingBindings(
+        int profileVersion, string embeddingModel)
     {
         var path = NewDatabasePath();
         try
@@ -251,18 +259,20 @@ public class ModelProfileMigrationTests
                 });
                 var legacy = new AiSettings
                 {
+                    ModelProfileVersion = profileVersion,
                     UseUnifiedApi = true,
                     ApiBaseUrl = "https://api.siliconflow.cn/v1",
                     ApiKey = "test-key",
                     ChatModel = AiSettings.DefaultChatModel,
-                    EmbeddingModel = AiSettings.LegacySiliconFlowEmbeddingModel,
+                    EmbeddingModel = embeddingModel,
                     VisionProviderPreset = VisionProviderPreset.SiliconFlow,
                     VisionProtocol = MultimodalApiProtocol.ChatCompletions,
                     VisionApiBaseUrl = "https://api.siliconflow.cn/v1",
-                    VisionModel = AiSettings.LegacySiliconFlowVisionModel
+                    VisionModel = profileVersion < 2
+                        ? AiSettings.LegacySiliconFlowVisionModel
+                        : AiSettings.DefaultVisionModel
                 };
                 var json = JsonSerializer.Serialize(legacy, JsonOpts);
-                json = json.Replace("\"modelProfileVersion\":2", "\"modelProfileVersion\":1");
                 db.Settings.Add(new Setting { Key = "ai", Value = json });
                 await db.SaveChangesAsync();
             }

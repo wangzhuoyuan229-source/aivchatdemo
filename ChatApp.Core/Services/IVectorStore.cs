@@ -26,7 +26,11 @@ public interface IVectorStore
 /// <summary>Generates embeddings via an OpenAI-compatible endpoint.</summary>
 public interface IEmbeddingService
 {
+    /// <summary>Embeds document or memory content without search-query instructions.</summary>
     Task<float[]> EmbedAsync(string text, CancellationToken ct = default);
+
+    /// <summary>Embeds a search query, allowing model-specific retrieval instructions.</summary>
+    Task<float[]> EmbedQueryAsync(string text, CancellationToken ct = default) => EmbedAsync(text, ct);
 
     Task<IReadOnlyList<float[]>> EmbedBatchAsync(
         IReadOnlyList<string> texts,

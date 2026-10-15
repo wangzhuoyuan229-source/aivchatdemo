@@ -73,6 +73,60 @@ public class KnowledgeService : IKnowledgeService
             .OrderBy(c => c.ChunkIndex).ToListAsync(ct);
     }
 
+    public async Task<KnowledgeNameResolution> ResolveNamesAsync(
+        IReadOnlyCollection<int> groupIds,
+        string text,
+        IReadOnlyCollection<string>? additionalNames = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return new KnowledgeNameResolution { Text = text };
+
+        var groups = groupIds.Where(id => id > 0).Distinct().ToArray();
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var documents = await db.KnowledgeDocuments.AsNoTracking()
+            .Where(document => document.GroupId.HasValue && groups.Contains(document.GroupId.Value))
+            .ToListAsync(ct);
+        var documentIds = documents.Select(document => document.Id).ToArray();
+        // Explicit aliases belong in the document header, not in incidental prose.
+        var headers = await db.KnowledgeChunks.AsNoTracking()
+            .Where(chunk => documentIds.Contains(chunk.DocumentId) && chunk.ChunkIndex == 0)
+            .ToListAsync(ct);
+        var candidates = BuildNameCandidates(documents, headers)
+            .Concat((additionalNames ?? Array.Empty<string>())
+                .Select(name => new KnowledgeNameCandidate(name, Array.Empty<string>())));
+        return KnowledgeNameMatcher.Resolve(text, candidates);
+    }
+
+    private static IEnumerable<KnowledgeNameCandidate> BuildNameCandidates(
+        IReadOnlyList<KnowledgeDocument> documents,
+        IReadOnlyList<KnowledgeChunk> chunks)
+    {
+        var headers = chunks.Where(chunk => chunk.ChunkIndex == 0)
+            .ToDictionary(chunk => chunk.DocumentId, chunk => chunk.Content);
+        foreach (var document in documents)
+        {
+            var name = NormalizeRoleDocumentName(
+                string.IsNullOrWhiteSpace(document.Title) ? document.FileName : document.Title);
+            if (name.Length is < 2 or > 16) continue;
+
+            var aliases = new List<string>();
+            if (headers.TryGetValue(document.Id, out var header))
+            {
+                foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
+                    header,
+                    @"(?m)^\s*(?:【(?:别名|别称|又称|简称|英文名)】|(?:别名|别称|又称|简称|英文名)\s*[:：])([^\r\n]+)"))
+                {
+                    aliases.AddRange(match.Groups[1].Value.Split(
+                        ['、', '，', ',', '；', ';', '|'],
+                        StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                        .Where(alias => alias.Length is >= 2 and <= 32));
+                }
+            }
+            yield return new KnowledgeNameCandidate(name, aliases);
+        }
+    }
+
     public async Task<IReadOnlyList<GroundedRoleEvidence>> FindExactRoleEvidenceAsync(
         IReadOnlyCollection<int> groupIds,
         IReadOnlyCollection<string> candidateNames,
@@ -655,7 +709,29 @@ public class KnowledgeService : IKnowledgeService
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .ToHashSet(StringComparer.Ordinal);
 
-        var queryVector = await _embedding.EmbedAsync(request.Query, ct);
+        var currentInput = request.CurrentUserText ?? request.Query;
+        var existingNames = await db.Roles.AsNoTracking()
+            .Where(role => !role.IsHiddenSceneRole || db.RoleKnowledgeGroups.Any(binding =>
+                binding.RoleId == role.Id && groupIds.Contains(binding.KnowledgeGroupId)))
+            .Select(role => role.Name).ToListAsync(ct);
+        // Protect an explicitly named existing identity, without exposing its unbound knowledge.
+        var candidates = BuildNameCandidates(documents, chunks)
+            .Concat(existingNames.Where(name => request.Query.Contains(name, StringComparison.OrdinalIgnoreCase))
+                .Select(name => new KnowledgeNameCandidate(name, Array.Empty<string>())))
+            .ToList();
+        var nameResolution = KnowledgeNameMatcher.Resolve(currentInput, candidates);
+        if (nameResolution.Ambiguities.Count > 0)
+            return new KnowledgeRetrievalResult
+            {
+                Status = KnowledgeRetrievalStatus.NoRelevantMatch,
+                Detail = "称呼对应多个知识对象，需要澄清",
+                NameResolution = nameResolution
+            };
+
+        var normalizedQuery = request.CurrentUserText is null
+            ? nameResolution.Text
+            : KnowledgeNameMatcher.Resolve(request.Query, candidates).Text;
+        var queryVector = await _embedding.EmbedQueryAsync(normalizedQuery, ct);
         var textHits = textAllowedIds.Count == 0
             ? Array.Empty<VectorSearchHit>()
             : await _vectors.SearchAsync(
@@ -706,7 +782,12 @@ public class KnowledgeService : IKnowledgeService
         if (textResult.Count == 0 && imageResult.Count == 0)
         {
             _logger.LogInformation("Knowledge retrieval returned no match. Groups={Groups}", string.Join(',', groupIds));
-            return KnowledgeRetrievalResult.NoRelevantMatch("没有达到相似度阈值的资料或图片");
+            return new KnowledgeRetrievalResult
+            {
+                Status = KnowledgeRetrievalStatus.NoRelevantMatch,
+                Detail = "没有达到相似度阈值的资料或图片",
+                NameResolution = nameResolution
+            };
         }
 
         _logger.LogInformation(
@@ -718,7 +799,8 @@ public class KnowledgeService : IKnowledgeService
         {
             Status = KnowledgeRetrievalStatus.Found,
             Hits = textResult,
-            ImageHits = imageResult
+            ImageHits = imageResult,
+            NameResolution = nameResolution
         };
     }
 

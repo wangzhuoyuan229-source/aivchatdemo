@@ -92,6 +92,31 @@ public class SettingsAutoSaveTests
     }
 
     [Fact]
+    public async Task SiliconFlowPresetSelectsFourBEmbeddingAndPreservesSeparateKeys()
+    {
+        var config = new RecordingConfigurationService(new AiSettings
+        {
+            UseUnifiedApi = false,
+            EmbeddingModel = "custom-embedding",
+            ApiKey = "test-chat-key",
+            EmbeddingApiKey = "test-embedding-key",
+            VisionApiKey = "test-vision-key"
+        });
+        var viewModel = new SettingsViewModel(config, new MemoryUiSettingsService());
+        await viewModel.LoadAsync();
+
+        viewModel.EmbeddingProviderPreset = SettingsViewModel.SiliconFlowEmbeddingPreset;
+
+        var saved = await config.Saved.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal("Qwen/Qwen3-Embedding-4B", saved.EmbeddingModel);
+        Assert.Equal("https://api.siliconflow.cn/v1", saved.EmbeddingApiBaseUrl);
+        Assert.Equal("test-chat-key", saved.ApiKey);
+        Assert.Equal("test-embedding-key", saved.EmbeddingApiKey);
+        Assert.Equal("test-vision-key", saved.VisionApiKey);
+        Assert.False(saved.UseUnifiedApi);
+    }
+
+    [Fact]
     public async Task SecretInputsShowPlaceholderButReplacePersistsNewKey()
     {
         var config = new RecordingConfigurationService(new AiSettings

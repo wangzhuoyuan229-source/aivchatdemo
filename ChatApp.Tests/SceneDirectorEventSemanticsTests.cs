@@ -15,6 +15,44 @@ namespace ChatApp.Tests;
 public class SceneDirectorEventSemanticsTests
 {
     [Theory]
+    [InlineData("棕卡那边等华法琳本人到场再动，不碰。", false)]
+    [InlineData("棕卡那项则要等华法琳本人到场，由她亲自核编号。", false)]
+    [InlineData("等到华法琳回来，再继续讨论。", false)]
+    [InlineData("等待华法琳走进办公室后再核对。", false)]
+    [InlineData("待华法琳过来，然后华法琳说完我们再继续。", false)]
+    [InlineData("阿米娅坐在桌旁等待华法琳到场。", false)]
+    [InlineData("棕卡这项目前还缺华法琳本人到场。", false)]
+    [InlineData("现场缺华法琳本人到场确认。", false)]
+    [InlineData("目前仍缺少华法琳到场。", false)]
+    [InlineData("眼下尚缺华法琳本人到场。", false)]
+    [InlineData("目前只差华法琳本人到场。", false)]
+    [InlineData("棕卡尚待华法琳本人到场后核对。", false)]
+    [InlineData("华法琳还没有到场。", false)]
+    [InlineData("棕卡目前还缺华法琳本人到场，华法琳来了才能核对。", false)]
+    [InlineData("华法琳已经到场。", true)]
+    [InlineData("华法琳到了，接下来等阿米娅核对完再继续。", true)]
+    [InlineData("华法琳走进办公室等待阿米娅到场。", true)]
+    [InlineData("等待结束，华法琳本人走进办公室。", true)]
+    [InlineData("目前还缺华法琳本人到场。华法琳随后推门而入。", true)]
+    [InlineData("刚才还缺华法琳到场，但现在华法琳已经走进办公室。", true)]
+    [InlineData("之前还缺华法琳到场，但华法琳已经到场了。", true)]
+    [InlineData("材料还缺一页，华法琳已经到场。", true)]
+    public async Task WaitingForAParticipantIsAFutureConditionRatherThanObservedEntry(string text, bool enters)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scene = await fixture.OpenSceneAsync();
+        foreach (var author in new[] { SceneDecisionAuthor.User, SceneDecisionAuthor.Assistant })
+        {
+            var plan = await fixture.Director.PlanSceneAsync(scene, text, author);
+
+            Assert.Equal(enters ? new[] { 20 } : Array.Empty<int>(), plan.EnteringRoles.Select(role => role.ExistingRoleId!.Value));
+            Assert.Empty(plan.LeavingRoleIds);
+            Assert.Equal(SceneRoutingAction.ContinueAutoScene, plan.Routing);
+            Assert.Equal("办公室", plan.Location);
+        }
+    }
+
+    [Theory]
     [InlineData("不要散会")]
     [InlineData("会议没有结束，大家还不能散会。")]
     [InlineData("上次会议结束后我们离开了。")]
@@ -30,6 +68,19 @@ public class SceneDirectorEventSemanticsTests
     [InlineData("会议应该已经结束。")]
     [InlineData("可能散会了。")]
     [InlineData("会议是否结束？")]
+    [InlineData("明天结束临时场景，回到私聊。")]
+    [InlineData("如果结束临时场景，我们就回到私聊。")]
+    [InlineData("不要结束临时场景，继续当前讨论。")]
+    [InlineData("临时场景没有结束，大家仍在场。")]
+    [InlineData("昨天结束临时场景，回到私聊。")]
+    [InlineData("我引用“结束临时场景，回到私聊”这句话。")]
+    [InlineData("准备结束临时场景，先把分工说明白。")]
+    [InlineData("结束临时场景后再回到私聊。")]
+    [InlineData("是否结束临时场景？")]
+    [InlineData("能否结束临时场景？")]
+    [InlineData("先别结束临时场景。")]
+    [InlineData("他说结束临时场景。")]
+    [InlineData("等会结束临时场景，回到私聊。")]
     public async Task ActiveSceneDoesNotCloseForNonCurrentEvents(string text)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -53,6 +104,10 @@ public class SceneDirectorEventSemanticsTests
     [InlineData("我宣布散会。")]
     [InlineData("会议已经结束了。")]
     [InlineData("阿米娅和其他人各自离开了。")]
+    [InlineData("这次讨论到此结束，结束临时场景，回到私聊。")]
+    [InlineData("结束临时场景，回到私聊。")]
+    [InlineData("现在结束本次临时场景，回到私聊。")]
+    [InlineData("临时场景到此结束。")]
     public async Task CompletedClosureOrDirectUserInstructionCloses(string text)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -65,10 +120,26 @@ public class SceneDirectorEventSemanticsTests
     }
 
     [Theory]
+    [InlineData("会议正式结束。")]
+    [InlineData("临时场景到此结束。")]
+    public async Task CompletedAssistantClosureStillClosesTheActiveScene(string text)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scene = await fixture.OpenSceneAsync();
+
+        var plan = await fixture.Director.PlanSceneAsync(scene, text, SceneDecisionAuthor.Assistant);
+
+        Assert.Equal(SceneRoutingAction.CloseAutoScene, plan.Routing);
+        Assert.Equal(new[] { 1 }, plan.LeavingRoleIds);
+    }
+
+    [Theory]
     [InlineData("散会与否由你决定，但既然要继续核对，账目就得逐项过。")]
     [InlineData("可以散会了，之后再核对。")]
     [InlineData("准备散会，先把数字核对一下。")]
     [InlineData("你先把底表理出来，散会前把电子版发我一份。")]
+    [InlineData("准备结束临时场景，先把分工说明白。")]
+    [InlineData("可以结束临时场景了，之后回到私聊。")]
     public async Task AssistantDiscussionOrProposalDoesNotClose(string text)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -292,6 +363,153 @@ public class SceneDirectorEventSemanticsTests
 
         Assert.Equal(SceneRoutingAction.CloseAutoScene, plan.Routing);
         Assert.Equal(new[] { 1 }, plan.LeavingRoleIds);
+    }
+
+    [Theory]
+    [InlineData("（阿米娅整理好文件，随后她转过身，推门走了出去。）")]
+    [InlineData("（阿米娅向你点了点头，转身退出了办公室。）")]
+    [InlineData("（阿米娅起身，向凯尔希点头示意，走出办公室。）")]
+    [InlineData("（阿米娅向凯尔希微微点头，随后走出办公室。）")]
+    [InlineData("（阿米娅放下文件，转向凯尔希。）\n\n“我的部分到这里。”\n\n（说完，转身走出办公室。）")]
+    [InlineData("（阿米娅放下文件，看向凯尔希。）\n\n“我的部分到这里。”\n\n（说完，转身走出办公室。）")]
+    [InlineData("（阿米娅放下文件，抬眼望向凯尔希。）\n\n“我的部分到这里。”\n\n（说完，转身走出办公室。）")]
+    [InlineData("（阿米娅把门带上，她的身影消失在走廊尽头。）")]
+    [InlineData("（阿米娅收好文件，走出了房间，脚步声逐渐远去。）")]
+    [InlineData("（阿米娅收好文件。）\n\n“博士，我先走了，回头再聊。”")]
+    [InlineData("（阿米娅放下材料。）\n\n“我负责的部分到此完成，先走了。”")]
+    [InlineData("（阿米娅放下材料。）\n\n“那就告退了。”")]
+    [InlineData("（阿米娅放下材料。）\n\n“我的交接事务到此结束，先走一步。”")]
+    [InlineData("（阿米娅放下材料。）\n\n“那我就先走一步。”")]
+    [InlineData("（阿米娅走出办公室。）\n\n“博士，我先走了。”\n\n（她仍站在走廊里。）")]
+    [InlineData("（阿米娅将青签放回桌面，站起身。）\n\n“我的核对完成了，我先回岗位。你们继续，有需要再叫我。”")]
+    [InlineData("（阿米娅站起身。）\n\n“那我就先回自己的岗位了。”")]
+    [InlineData("（阿米娅站起身。）\n\n“我先返回工作岗位。”")]
+    [InlineData("（阿米娅站起身。）\n\n“我回岗位了。”")]
+    [InlineData("（阿米娅站起身。）\n\n“我先回岗位。等核对结束后，再叫我。”")]
+    [InlineData("（阿米娅起身，脚步平稳地跨出门外。）")]
+    [InlineData("（阿米娅起身，从容地跨出了门槛。）")]
+    [InlineData("（阿米娅站起身。）\n\n“先告辞了。”")]
+    [InlineData("（阿米娅站起身。）\n\n“我先告辞了。”")]
+    public async Task CompletedGuestDepartureUsesTheContinuingNarrativeSubject(string text)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scene = await fixture.OpenSceneAsync();
+
+        Assert.True(SceneDirectorService.ShouldAnalyzeAssistantSceneCue(text, scene.SceneLocation));
+        var plan = await fixture.Director.PlanSceneAsync(scene, text, SceneDecisionAuthor.Assistant);
+
+        Assert.Equal(SceneRoutingAction.CloseAutoScene, plan.Routing);
+        Assert.Equal(new[] { 1 }, plan.LeavingRoleIds);
+    }
+
+    [Theory]
+    [InlineData("跨出门外")]
+    [InlineData("迈出了房门")]
+    [InlineData("脚步平稳地跨出门外")]
+    [InlineData("脚步轻快地迈出门外")]
+    [InlineData("从容地跨出了门槛")]
+    [InlineData("走了出去")]
+    [InlineData("拉开门走了出去")]
+    [InlineData("打开房门走了出去")]
+    [InlineData("拉开了门走出去")]
+    public async Task CompletedDoorCrossingSurvivesCueAttributionAndScenePlanning(string departure)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scene = await fixture.OpenMultiGuestSceneAsync();
+        var text = "（阿米娅起身走到桌边，目光落在青签与交接单上，确认编号后抬眸。）\n" +
+            "“青签编号是青签-473，核对无误。”\n" +
+            $"（她说完，朝凯尔希和华法琳点点头，转身向办公室门口走去，{departure}。）";
+
+        Assert.True(SceneDirectorService.ShouldAnalyzeAssistantSceneCue(text, scene.SceneLocation));
+        var attributed = SceneDirectorService.AttributeAssistantSceneCue(text, "阿米娅", ["阿米娅", "凯尔希", "华法琳"]);
+        Assert.Contains($"阿米娅{departure}", attributed);
+        var plan = await fixture.Director.PlanSceneAsync(scene, attributed, SceneDecisionAuthor.Assistant);
+
+        Assert.Equal(SceneRoutingAction.ContinueAutoScene, plan.Routing);
+        Assert.Equal(new[] { 1 }, plan.LeavingRoleIds);
+        Assert.Empty(plan.EnteringRoles);
+    }
+
+    [Theory]
+    [InlineData("（阿米娅起身，转身向办公室门口走去。）")]
+    [InlineData("（阿米娅起身，脚步平稳地走向办公室门口。）")]
+    [InlineData("（阿米娅将要跨出门外。）")]
+    [InlineData("（阿米娅准备跨出门外。）")]
+    [InlineData("（如果你同意，阿米娅就跨出门外。）")]
+    [InlineData("（阿米娅没有跨出门外，仍在办公室内。）")]
+    [InlineData("（阿米娅回想昨天跨出门外，脚步平稳地走远。）")]
+    [InlineData("（阿米娅看着凯尔希跨出门外。）")]
+    [InlineData("（阿米娅跨出门外，随后又回到桌旁坐下。）")]
+    [InlineData("（阿米娅将要拉开门走出去。）")]
+    [InlineData("（阿米娅没有拉开门走出去，仍留在屋内。）")]
+    [InlineData("（阿米娅拉开门，站在门口。）")]
+    [InlineData("（阿米娅拉开门走了出去，随后又回到桌旁坐下。）")]
+    public async Task NonCurrentDoorCrossingOrAnActualReturnKeepsTheGuest(string text)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scene = await fixture.OpenSceneAsync();
+        var attributed = SceneDirectorService.AttributeAssistantSceneCue(text, "阿米娅", ["阿米娅", "凯尔希", "华法琳"]);
+
+        var plan = await fixture.Director.PlanSceneAsync(scene, attributed, SceneDecisionAuthor.Assistant);
+
+        Assert.Equal(SceneRoutingAction.ContinueAutoScene, plan.Routing);
+        Assert.Empty(plan.LeavingRoleIds);
+    }
+
+    [Theory]
+    [InlineData("（阿米娅准备离开办公室，先向你核对最后一个问题。）")]
+    [InlineData("（阿米娅打算推门走出去，又停下来继续讨论。）")]
+    [InlineData("（阿米娅没有走出去，她仍站在你身边。）")]
+    [InlineData("（阿米娅回想上次告别，她的身影消失在走廊尽头。）")]
+    [InlineData("（阿米娅看着凯尔希的身影消失在走廊尽头。）")]
+    [InlineData("（阿米娅看着凯尔希点头示意，她走出办公室。）")]
+    [InlineData("（阿米娅向凯尔希点头示意，凯尔希走出办公室。）")]
+    [InlineData("（阿米娅看向凯尔希的背影，她走出办公室。）")]
+    [InlineData("（阿米娅看着凯尔希走出办公室。）")]
+    [InlineData("（阿米娅拿起文件。）\n\n“博士，如果我先走了，你会继续等吗？”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“她先走了。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“等核对结束后再走了。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“博士，我先走了？还是再核对一遍？”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“博士，等整理完之后我再离开。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“我准备先走一步。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“如果核对完成，我就先走一步。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“等核对完成后，先走一步。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“我不会先走一步。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“我先走一步？”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“她先走一步。”")]
+    [InlineData("（阿米娅回想上次曾说过：）\n\n“先走一步。”")]
+    [InlineData("（阿米娅读到文件上写着：）\n\n“先走一步。”")]
+    [InlineData("（阿米娅离开桌边，走到窗前，仍留在办公室里。）")]
+    [InlineData("（阿米娅在办公室里走了两步，又在桌边站定。）")]
+    [InlineData("（阿米娅退出了终端上的登录界面，接着继续讨论。）")]
+    [InlineData("（阿米娅拿起文件。）\n\n“明天我先回岗位。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“稍后，我先回岗位。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“过一会儿，我先回岗位。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“我打算先回岗位。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“如果核对完成，我先回岗位。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“等核对结束后，我先回岗位。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“等你同意，我先回岗位。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“我不会先回岗位。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“她先回岗位。”")]
+    [InlineData("（阿米娅拿起文件。）\n\n“我先回岗位？”")]
+    [InlineData("（阿米娅回想上次曾说过：）\n\n“我先回岗位。”")]
+    [InlineData("（阿米娅读到文件上写着：）\n\n“我先回岗位。”")]
+    [InlineData("（阿米娅站起身。）\n\n“我先回岗位。”\n\n（她随后又回到桌旁坐下。）")]
+    [InlineData("（阿米娅站起身。）\n\n“我先回岗位。”\n\n（她仍站在桌边，没有离开。）")]
+    [InlineData("（阿米娅站起身。）\n\n“如果没有其他事，我先告辞了。”")]
+    [InlineData("（阿米娅站起身。）\n\n“等你同意，我先告辞了。”")]
+    [InlineData("（阿米娅站起身。）\n\n“我不会先告辞了。”")]
+    [InlineData("（阿米娅回想上次曾说过：）\n\n“我先告辞了。”")]
+    [InlineData("（阿米娅站起身。）\n\n“我先告辞了。”\n\n（她随后又回到桌旁坐下。）")]
+    public async Task IntendedRecalledNegatedOrObservedDepartureKeepsTheGuest(string text)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scene = await fixture.OpenSceneAsync();
+
+        var plan = await fixture.Director.PlanSceneAsync(scene, text, SceneDecisionAuthor.Assistant);
+
+        Assert.Equal(SceneRoutingAction.ContinueAutoScene, plan.Routing);
+        Assert.Empty(plan.LeavingRoleIds);
     }
 
     [Theory]
@@ -753,6 +971,71 @@ public class SceneDirectorEventSemanticsTests
         Assert.Empty(plan.EnteringRoles);
     }
 
+    [Theory]
+    [InlineData("（阿米娅走出会议室，随即又回到桌旁坐下。）继续刚才的分工，暂时不核对编号。", false)]
+    [InlineData("阿米娅走出会议室，然后她又回到原位。", false)]
+    [InlineData("阿米娅走出会议室，随后返回座位坐下。", false)]
+    [InlineData("阿米娅走出会议室，随即重新走进会议室。", false)]
+    [InlineData("阿米娅回到桌旁，随后转身走出会议室。", true)]
+    [InlineData("阿米娅走出会议室，随后准备回到桌旁。", true)]
+    [InlineData("阿米娅走出会议室，但没有回到桌旁。", true)]
+    [InlineData("阿米娅走出会议室，凯尔希随后回到桌旁。", true)]
+    [InlineData("阿米娅走出会议室，我回到桌旁。", true)]
+    public async Task AReturnRestoresOnlyItsOwnActorsPresenceAndTheLastCompletedEventWins(string text, bool leaves)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scene = await fixture.OpenSceneAsync();
+        scene.SceneLocation = "会议室";
+
+        var userPlan = await fixture.Director.PlanSceneAsync(scene, text, SceneDecisionAuthor.User);
+
+        Assert.Equal(leaves ? new[] { 1 } : Array.Empty<int>(), userPlan.LeavingRoleIds);
+        Assert.Equal(leaves ? SceneRoutingAction.CloseAutoScene : SceneRoutingAction.ContinueAutoScene, userPlan.Routing);
+        Assert.Equal("会议室", userPlan.Location);
+        if (!text.Contains("我回到"))
+        {
+            var assistantPlan = await fixture.Director.PlanSceneAsync(scene, text, SceneDecisionAuthor.Assistant);
+            Assert.Equal(userPlan.LeavingRoleIds, assistantPlan.LeavingRoleIds);
+            Assert.Equal(userPlan.Routing, assistantPlan.Routing);
+        }
+    }
+
+    [Theory]
+    [InlineData("凯尔希", SceneDecisionAuthor.User, false)]
+    [InlineData("你", SceneDecisionAuthor.User, false)]
+    [InlineData("凯尔希", SceneDecisionAuthor.Assistant, true)]
+    [InlineData("你", SceneDecisionAuthor.Assistant, true)]
+    public async Task FirstPersonAcknowledgementDoesNotCarryAnotherRolesSubjectForUserNarration(
+        string recipient, SceneDecisionAuthor author, bool guestLeaves)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scene = await fixture.OpenSceneAsync();
+        var text = $"（阿米娅坐在桌边，我向{recipient}点头示意，走出办公室。）";
+
+        var plan = await fixture.Director.PlanSceneAsync(scene, text, author);
+
+        Assert.Equal(guestLeaves ? new[] { 1 } : Array.Empty<int>(), plan.LeavingRoleIds);
+        Assert.Empty(plan.EnteringRoles);
+    }
+
+    [Theory]
+    [InlineData("凯尔希", SceneDecisionAuthor.User, false)]
+    [InlineData("你", SceneDecisionAuthor.User, false)]
+    [InlineData("凯尔希", SceneDecisionAuthor.Assistant, true)]
+    [InlineData("你", SceneDecisionAuthor.Assistant, true)]
+    public async Task FirstPersonOrientationKeepsTheUserAndAssistantActorBoundaries(
+        string recipient, SceneDecisionAuthor author, bool guestLeaves)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scene = await fixture.OpenSceneAsync();
+        var text = $"（阿米娅坐在桌边，我转向{recipient}，走出办公室。）";
+
+        var plan = await fixture.Director.PlanSceneAsync(scene, text, author);
+
+        Assert.Equal(guestLeaves ? new[] { 1 } : Array.Empty<int>(), plan.LeavingRoleIds);
+        Assert.Empty(plan.EnteringRoles);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly string path = Path.Combine(Path.GetTempPath(), $"chatapp-director-events-{Guid.NewGuid():N}.db");
@@ -813,6 +1096,11 @@ public class SceneDirectorEventSemanticsTests
         public Task<Conversation> OpenSceneAsync() => new SceneLifecycleService(factory).OpenAsync(
             new SceneOpenRequest(Parent.Id, MainRole.Id,
                 new[] { (1, SceneParticipantSource.UserIntroduced) }, 0, "办公室", SceneName: "资料核对"));
+
+        public Task<Conversation> OpenMultiGuestSceneAsync() => new SceneLifecycleService(factory).OpenAsync(
+            new SceneOpenRequest(Parent.Id, MainRole.Id,
+                new[] { (1, SceneParticipantSource.UserIntroduced), (20, SceneParticipantSource.UserIntroduced) },
+                0, "办公室", SceneName: "资料核对"));
 
         public ValueTask DisposeAsync()
         {

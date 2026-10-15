@@ -22,7 +22,7 @@ internal static partial class KnowledgeImageSelection
 
     public static Result Parse(string raw, IReadOnlyCollection<KnowledgeImageHit> candidates, int maxImages = 3)
     {
-        raw ??= string.Empty;
+        raw = ReasoningOutputFilter.Clean(raw ?? string.Empty);
         var allowed = candidates.Select(c => c.DocumentId).ToHashSet();
         var selected = new List<int>();
         foreach (Match match in ImageMarkerRegex().Matches(raw))
@@ -42,12 +42,22 @@ internal static partial class KnowledgeImageSelection
 
         var timeAdvanceRequested = TimeAdvanceMarkerRegex().IsMatch(raw);
         var sceneChangeRequested = SceneChangeMarkerRegex().IsMatch(raw);
-        var filter = new StreamFilter();
+        var filter = new ControlMarkerFilter();
         var clean = (filter.Push(raw) + filter.Complete()).Trim();
         return new Result(clean, selected, suggestions, timeAdvanceRequested, sceneChangeRequested);
     }
 
     internal sealed class StreamFilter
+    {
+        private readonly ReasoningOutputFilter _reasoning = new();
+        private readonly ControlMarkerFilter _markers = new();
+
+        public string Push(string delta) => _markers.Push(_reasoning.Push(delta));
+
+        public string Complete() => _markers.Push(_reasoning.Complete()) + _markers.Complete();
+    }
+
+    private sealed class ControlMarkerFilter
     {
         private readonly StringBuilder _pending = new();
         private bool _insideMarker;

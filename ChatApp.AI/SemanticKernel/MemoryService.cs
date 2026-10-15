@@ -354,7 +354,7 @@ public class MemoryService : IMemoryService
         if (_recallCache.TryGet(SharedScope, key, out var cached))
             return await AddSourceRoleMetadataAsync(cached, ct);
 
-        var qv = await _embedding.EmbedAsync(query, ct);
+        var qv = await _embedding.EmbedQueryAsync(query, ct);
         var hits = await _vectors.SearchAsync(
             qv,
             SharedScope,
@@ -403,7 +403,7 @@ public class MemoryService : IMemoryService
         {
             try
             {
-                var qv = await _embedding.EmbedAsync(query, ct);
+                var qv = await _embedding.EmbedQueryAsync(query, ct);
                 hits.AddRange(await _vectors.SearchAsync(
                     qv,
                     SharedScope,

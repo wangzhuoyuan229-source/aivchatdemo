@@ -55,6 +55,12 @@
           "SkiaSharp.NativeAssets.macOS": "2.88.9"
         }
       },
+      "TinyPinyin": {
+        "type": "Direct",
+        "requested": "[1.1.0, )",
+        "resolved": "1.1.0",
+        "contentHash": "pwe99NXsWkSeJdOwzcweorlyoB2frOlTU37QwzmnnxfRT5vRENXm4UOl5g4Nxq5V9lYOBWK1mZIozFfIlDVjYA=="
+      },
       "Azure.AI.OpenAI": {
         "type": "Transitive",
         "resolved": "2.7.0-beta.2",

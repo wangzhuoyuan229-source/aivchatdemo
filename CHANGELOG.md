@@ -1,5 +1,14 @@
 # 更新日志
 
+## [Unreleased] — WIP：本阶段工作尚未结束
+
+- 2026-10-15 用户授权本次本地 WIP 提交；PAUSED_BY_USER，运行、构建、测试、API 与验收继续暂停，不发布 release、不 push/tag/install。
+- 保存本阶段后端场景、质量审核、知识/Embedding 边界与相关契约测试；不宣称工作完成、网络故障根因已证或产品已修复。
+- 当前正式 S1 封存 8PASS / 1FAIL / 24NOT_RUN、15HTTP；move / S2 / S3 未执行，S5 / S6 未完成。独立约 23 秒诊断仅未复现样本，formal credit 为 0，不抵销正式失败。
+- 历史完整 working-tree 验证：Debug / Release 各 1617PASS，Full Debug 2153PASS、2 项既有 ReleaseBaseline 失败、7SKIP。本次 partial 提交快照未独立重跑，不称测试全绿。
+- 用户反馈服务器故障尚未独立核验；保留全部封存证据与原暂停记录。当前入口：[DEEPSEEK_HARNESS.md](DEEPSEEK_HARNESS.md)、[非 UI 交接](docs/scene-autonomy-v2-codex-handoff.md)。
+
+
 项目遵循语义化版本号。版本日期按 Asia/Shanghai 记录。
 
 

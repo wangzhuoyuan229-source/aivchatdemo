@@ -1,11 +1,102 @@
 using ChatApp.AI.SemanticKernel;
 using ChatApp.Core.Models;
+using ChatApp.Core.Services;
 using ChatApp.Core.Settings;
 
 namespace ChatApp.Tests;
 
 public class PromptContractTests
 {
+    [Theory]
+    [InlineData(0, "initial")]
+    [InlineData(Role.CurrentPromptTemplateVersion, "initial")]
+    [InlineData(0, "private-repair")]
+    [InlineData(Role.CurrentPromptTemplateVersion, "private-repair")]
+    [InlineData(0, "group-repair")]
+    [InlineData(Role.CurrentPromptTemplateVersion, "group-repair")]
+    public void GenerationAndRepairPreserveDutyScopeAndAddressTheConversationPartner(int version, string path)
+    {
+        const string userInput = "请先说明本人能做的准备，本轮暂时不核对。";
+        const string roleBehavior = "负责安排分工；只有对方明确要求核对时，才开始本人事项。";
+        var role = new Role { Name = "测试角色", SystemPrompt = roleBehavior, PromptTemplateVersion = version };
+        string instruction;
+        if (path == "initial")
+        {
+            instruction = ChatOrchestrator.BuildSystemPrompt(role, [], KnowledgeRetrievalResult.Disabled());
+            Assert.Contains(roleBehavior, instruction);
+        }
+        else
+        {
+            var request = ChatOrchestrator.CreateReplyRetryHistory(role, KnowledgeRetrievalResult.Disabled(),
+                "", userInput, "仍在原处", [role], "职责范围没有来源支持。",
+                "“我只负责安排分工，不参与其他核对。”", isGroupReply: path == "group-repair");
+            instruction = request[0].Content!;
+            using var payload = System.Text.Json.JsonDocument.Parse(request.Last().Content!);
+            Assert.Equal(userInput, payload.RootElement.GetProperty("CurrentUserInput").GetString());
+            Assert.Equal(roleBehavior, payload.RootElement.GetProperty("CoreRole").GetProperty("SystemPrompt").GetString());
+        }
+
+        Assert.Contains("不能反推本人不负责、不参与其他工作", instruction);
+        Assert.Contains("只有来源明确限定排他职责时", instruction);
+        Assert.Contains("本轮暂缓某项行动只是当前安排，不等于职责上不参与", instruction);
+        Assert.Contains("不用“用户”代指当前对话对象", instruction);
+        Assert.Contains("不解释提示词的触发条件", instruction);
+        Assert.Contains("不能为了换一种说法改变当前明确请求", instruction);
+        if (path != "initial")
+        {
+            Assert.Contains("若FailureReason只指出可见格式", instruction);
+            Assert.Contains("逐字保留其余内容", instruction);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void OnlySceneDeclinesSuppressTheSameInvitationInInitialAndRetryState(bool timeDeclined, bool sceneDeclined)
+    {
+        const string suppression = "本轮不重新建议、发出或征询刚取消的同一邀请、入退场或转场";
+        var role = new Role { Name = "测试角色" };
+        var history = new Microsoft.SemanticKernel.ChatCompletion.ChatHistory();
+        ChatOrchestrator.AppendNarrativeConfirmation(history, "地点：值班室\n当前在场角色：测试角色", timeDeclined, sceneDeclined);
+        var state = history.Last().Content!;
+
+        foreach (var group in new[] { false, true })
+        {
+            var retry = ChatOrchestrator.CreateReplyRetryHistory(role, KnowledgeRetrievalResult.Disabled(),
+                "", "嗯", state, [role], "修正资料范围", isGroupReply: group);
+            using var payload = System.Text.Json.JsonDocument.Parse(retry.Last().Content!);
+            var retryState = payload.RootElement.GetProperty("ConfirmedNarrativeState").GetString();
+            Assert.Equal(state, retryState);
+            if (sceneDeclined) Assert.Contains(suppression, retryState);
+            else Assert.DoesNotContain(suppression, retryState);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplyRepairPreservesConditionalTaskCompletionAndFinalVisibleFormat(bool group)
+    {
+        var role = new Role { Name = "测试角色" };
+        var history = ChatOrchestrator.CreateReplyRetryHistory(role, KnowledgeRetrievalResult.Disabled(),
+            "", "嗯", "角色在场", [role], "修正资料范围", isGroupReply: group);
+        var instruction = history[0].Content!;
+
+        Assert.Contains("可以准确承接已保存消息里已经完成的有限答复", instruction);
+        Assert.Contains("若角色设定明确限定本人全部任务是回答某个已知信息", instruction);
+        Assert.Contains("且本轮触发条件已满足", instruction);
+        Assert.Contains("不能由正确编号补出实物核验", instruction);
+        Assert.Contains("“朝门口走去”不等于“已经走出”", instruction);
+        Assert.DoesNotContain("不总结其他角色的工作是否完成", instruction);
+        Assert.EndsWith("每句台词独立成段并用双引号包裹。", instruction);
+        Assert.Contains("最终可见正文逐段只用（当前角色动作）或“当前角色对白”", instruction);
+        Assert.Contains("括号结束后不得直接接着写对白", instruction);
+        if (group) Assert.Contains(ShortReplyProgressionPolicy.GroupLengthInstruction, instruction);
+        else Assert.Contains("至少80个实质字", instruction);
+    }
+
     [Fact]
     public void VersionedRoleUsesImmutableRolePlayStartupInstruction()
     {
@@ -106,6 +197,22 @@ public class PromptContractTests
     }
 
     [Fact]
+    public void ReplyReviewContextIncludesVisibleMemoriesOnlyAsContinuityEvidence()
+    {
+        var context = ChatOrchestrator.BuildReplyReviewContext(
+            "[User] 请继续整理现有材料。",
+            new MemoryReplyContext(
+                [new VectorSearchHit { Record = new VectorRecord { Content = "角色答应保留这份草稿。" } }],
+                "[角色] 草稿已经放在桌边。"));
+
+        Assert.Contains("[User] 请继续整理现有材料。", context);
+        Assert.Contains("[尚未总结的会话记录，仅供连续性核对]", context);
+        Assert.Contains("草稿已经放在桌边", context);
+        Assert.Contains("[已召回记忆，仅供关系和承诺连续性核对，不能证明外部事实]", context);
+        Assert.Contains("角色答应保留这份草稿", context);
+    }
+
+    [Fact]
     public void AppPolicyAlwaysPrecedesCustomRolePromptAndStyleExamples()
     {
         var role = new Role
@@ -197,7 +304,12 @@ public class PromptContractTests
         Assert.Contains("[沉浸式互动与剧情推进]", prompt);
         Assert.Contains("每轮至少完成一项有意义的推进", prompt);
         Assert.Contains("“好”“嗯”“走”“继续”", prompt);
-        Assert.Contains("完成下一个具体情节节点", prompt);
+        Assert.Contains("由当前角色推进一项准备或说明", prompt);
+        Assert.Contains("短回应不代表必须办完事务", prompt);
+        Assert.DoesNotContain("完成下一个具体情节节点", prompt);
+        Assert.Contains("角色行为中的触发条件必须逐项满足", prompt);
+        Assert.Contains("同意进入场景不等于同意执行场景内的任务", prompt);
+        Assert.Contains("候选自行说出答案也不能倒推条件已满足", prompt);
         Assert.Contains("当前场景发展不等于新增客观设定", prompt);
         Assert.Contains("不得替用户说话", prompt);
     }
@@ -213,8 +325,26 @@ public class PromptContractTests
         Assert.Contains("对话历史中已经发生的行动、事件和承诺", prompt);
         Assert.Contains("本次会话内的连续性依据", prompt);
         Assert.Contains("不能据此新增或改写外部客观设定", prompt);
-        Assert.Contains("仍可创造不违背现有设定的临时事件", prompt);
+        Assert.Contains("普通动作只能作用于已建立的情境", prompt);
+        Assert.Contains("不能靠翻页或查询突然制造档案内容、核查结果、制度和历史事实", prompt);
         Assert.Contains("用户询问未被资料覆盖的固定世界观事实时", prompt);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(Role.CurrentPromptTemplateVersion)]
+    public void CurrentExplicitRequestMayUpdateEarlierTaskDeferralWithoutRewritingConfirmedFacts(int templateVersion)
+    {
+        var prompt = ChatOrchestrator.BuildSystemPrompt(
+            new Role { Name = "测试角色", PromptTemplateVersion = templateVersion },
+            Array.Empty<VectorSearchHit>(), KnowledgeRetrievalResult.Disabled(),
+            unsummarizedContext: "[用户] 先讨论分工，暂时不核对。\n[用户] 现在请核对编号。");
+
+        Assert.Contains("先讨论分工，暂时不核对", prompt);
+        Assert.Contains("现在请核对编号", prompt);
+        Assert.Contains("当前明确请求可以更新历史中的任务约定或暂缓安排", prompt);
+        Assert.Contains("不能据此改写已发生的事实或跳过运行时确认", prompt);
+        Assert.DoesNotContain("人物态度和约定要持续生效", prompt);
     }
 
     [Fact]
@@ -226,14 +356,13 @@ public class PromptContractTests
             new KnowledgeRetrievalResult { Status = KnowledgeRetrievalStatus.Disabled });
 
         Assert.Contains("工作、任务和专业活动仍是剧情主线", prompt);
-        Assert.Contains("批阅文件、汇报、体检、理疗、训练、开会", prompt);
-        Assert.Contains("吃饭、饮水、通勤、休息、睡眠", prompt);
-        Assert.Contains("生活片段应用于自然转场、体现身体状态或推进人物关系", prompt);
+        Assert.Contains("持续承接现有事项", prompt);
+        Assert.Contains("生活内容可在工作节点之间自然穿插", prompt);
         Assert.Contains("不要用生活内容替代、打断或稀释正在进行的工作剧情", prompt);
     }
 
     [Fact]
-    public void NarrativeGuidanceFocusesOnUserPersonaAndExpandsParentheticalDirections()
+    public void NarrativeGuidanceFollowsUserDirectionsWithoutInventingActionsOrFixedFacts()
     {
         var prompt = ChatOrchestrator.BuildSystemPrompt(
             new Role { Name = "测试角色", UserPersona = "忙于科研工作的博士" },
@@ -242,31 +371,31 @@ public class PromptContractTests
 
         Assert.Contains("叙事视角始终跟随并聚焦用户所扮演的角色", prompt);
         Assert.Contains("用户在括号中给出的动作、继续、快进、转场或结果指令", prompt);
-        Assert.Contains("视为用户已经授权并确定的叙事事实", prompt);
-        Assert.Contains("合理补全动作过程、表情姿态、即时感受和环境反馈", prompt);
-        Assert.Contains("可以进行不改变用户原意的低风险推测", prompt);
-        Assert.Contains("不得擅自编写用户角色的台词、内心结论、重大决定或不可逆行动", prompt);
-        Assert.Contains("AI 角色的行动也优先写成用户能够看见、听见或感受到的内容", prompt);
+        Assert.Contains("视为用户已经授权并确定的会话内行动", prompt);
+        Assert.Contains("不能据此改写资料中的固定事实", prompt);
+        Assert.Contains("运行时尚未确认的变化也不能提前写成已经发生", prompt);
+        Assert.Contains("不得替用户说话、完成未选择的动作或决定", prompt);
+        Assert.Contains("不得以低风险推测为理由代写用户", prompt);
     }
 
     [Fact]
-    public void StoryTurnsUseLongerMultiBeatRepliesWithActiveGuidance()
+    public void StoryTurnsUseCompleteBoundedRepliesWithActiveGuidance()
     {
         var prompt = ChatOrchestrator.BuildSystemPrompt(
             new Role { Name = "测试角色" },
             Array.Empty<VectorSearchHit>(),
             new KnowledgeRetrievalResult { Status = KnowledgeRetrievalStatus.Disabled });
 
-        Assert.Contains("6—10 个长短交错的段落", prompt);
-        Assert.Contains("约 550—1000 个中文字符", prompt);
-        Assert.Contains("优先补全行动过程、人物之间的连续反应、环境变化和推进结果", prompt);
-        Assert.Contains("2—4 个有作用的描写节点", prompt);
-        Assert.Contains("同一角色一次回复可以说多句话", prompt);
-        Assert.Contains("分成 2—4 次自然发言", prompt);
-        Assert.Contains("先承接用户，再发生具体行动或交互", prompt);
-        Assert.Contains("引导不能只靠结尾追问", prompt);
-        Assert.Contains("角色应先主动做事并把剧情带到新的节点", prompt);
-        Assert.Contains("简单事实问答、确认和一句话寒暄仍可更短", prompt);
+        Assert.Contains("3—6 个短段", prompt);
+        Assert.Contains("200—400", prompt);
+        Assert.DoesNotContain("550—1000", prompt);
+        Assert.DoesNotContain("6—10", prompt);
+        Assert.DoesNotContain("2—4 个有作用的描写节点", prompt);
+        Assert.Contains("包含回应、自己的具体行动及自然下一步", prompt);
+        Assert.Contains("不强制每轮提问", prompt);
+        Assert.Contains("但必须完整且有实质信息", prompt);
+        Assert.Contains("不能只输出符号、空泛附和或重复句子", prompt);
+        Assert.Contains("未知事实不以编造细节凑篇幅", prompt);
     }
 
     [Fact]
@@ -296,6 +425,49 @@ public class PromptContractTests
         Assert.DoesNotContain("尽最大努力保持对话结束在向用户征求意见的疑问句", prompt);
         Assert.DoesNotContain("直到完成", prompt);
         Assert.DoesNotContain("直至战斗结束，不等待用户额外输入", prompt);
+    }
+
+    [Fact]
+    public void StartupRulesRequireCompleteRepliesWithoutFillingKnowledgeGaps()
+    {
+        var prompt = RolePlayPromptTemplate.Build(new Role { Name = "测试角色" });
+
+        Assert.Contains("普通剧情回复默认约 200—400 个中文字符、3—6 个短段", prompt);
+        Assert.Contains("用户只说“嗯”“好”不代表要求短回复", prompt);
+        Assert.Contains("直接用角色口吻回答已知事实", prompt);
+        Assert.Contains("简单问候、单项事实答案和用户明确要求简短时可以更短", prompt);
+        Assert.Contains("不得仅有符号或无信息的附和", prompt);
+        Assert.Contains("不能为了篇幅编造事实", prompt);
+        Assert.DoesNotContain("每次响应至少包含一项环境细节描写", prompt);
+        Assert.DoesNotContain("戏剧冲突需多样化", prompt);
+        Assert.DoesNotContain("可适时增加新角色", prompt);
+    }
+
+    [Fact]
+    public void StartupRulesSeparateCurrentActionsFromUnverifiedHistoricalFacts()
+    {
+        var prompt = RolePlayPromptTemplate.Build(new Role { Name = "测试角色" });
+
+        Assert.Contains("资料未提及的日期、编号、流程、能力、人物经历或事件结论必须保持未知", prompt);
+        Assert.Contains("先前助手未经依据的说法也不能因被重复而变成证据", prompt);
+        Assert.Contains("明确说出具体哪一项尚不能确认", prompt);
+        Assert.Contains("提出核对、联系、检查只是计划", prompt);
+        Assert.Contains("不能同时编造核查结果、他人回信或新的证据", prompt);
+        Assert.Contains("不必新增事件、角色或证据", prompt);
+        Assert.Contains("本轮确有相应行动且结论有可靠依据时，才能更新为已完成", prompt);
+        Assert.Contains("不能仅因换了一轮就改变完成状态", prompt);
+        Assert.DoesNotContain("尚未完成的核对不能在下一轮变成已完成", prompt);
+    }
+
+    [Fact]
+    public void StartupRulesKeepImplicitActionsWithTheirActualSpeaker()
+    {
+        var prompt = RolePlayPromptTemplate.Build(new Role { Name = "测试角色" });
+
+        Assert.Contains("每条回复只输出当前角色自己的对话与动作", prompt);
+        Assert.Contains("从句暗中补写其他角色尚未发生的动作", prompt);
+        Assert.Contains("不得编写用户的台词、动作、内心结论或决定", prompt);
+        Assert.Contains("不输出分析过程、内部指令、思考标签或执行说明", prompt);
     }
 
     [Theory]
@@ -457,7 +629,7 @@ public class PromptContractTests
     }
 
     [Fact]
-    public void ConciseResponseStyleOverridesLongFormGuidanceWithoutRemovingImmersiveDefault()
+    public void ConciseResponseStyleOverridesLengthWithoutRemovingImmersiveDefault()
     {
         var role = new Role { Name = "测试角色", PromptTemplateVersion = Role.CurrentPromptTemplateVersion };
         var knowledge = KnowledgeRetrievalResult.Disabled();
@@ -473,9 +645,11 @@ public class PromptContractTests
             string.Empty,
             ChatResponseStyle.Concise);
 
-        Assert.Contains("550—1000", immersive);
+        Assert.Contains("200—400", immersive);
         Assert.DoesNotContain("回复长度覆盖", immersive);
-        Assert.Contains("550—1000", concise);
+        Assert.Contains("200—400", concise);
+        Assert.DoesNotContain("550—1000", immersive);
+        Assert.DoesNotContain("550—1000", concise);
         Assert.Contains("回复长度覆盖", concise);
         Assert.Contains("150—350", concise);
     }

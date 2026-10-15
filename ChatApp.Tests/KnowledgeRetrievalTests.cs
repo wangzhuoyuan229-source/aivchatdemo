@@ -116,9 +116,10 @@ public class KnowledgeRetrievalTests
             var record = Record("doc1_chunk1", 1, 0);
             record.Metadata[EmbeddingProfile.MetadataKey] = expectedProfile;
             var vectors = new FakeVectorStore(new[] { record });
+            var embedding = new FakeEmbeddingService();
             var service = new KnowledgeService(
                 factory,
-                new FakeEmbeddingService(),
+                embedding,
                 vectors,
                 NullLogger<KnowledgeService>.Instance,
                 configuration: new FixedConfigurationService(settings),
@@ -142,6 +143,8 @@ public class KnowledgeRetrievalTests
 
             Assert.Equal(KnowledgeRetrievalStatus.Found, result.Status);
             Assert.Equal(expectedProfile, vectors.LastRequiredProfile);
+            Assert.Equal(1, embedding.QueryCalls);
+            Assert.Equal(0, embedding.DocumentCalls);
         }
         finally
         {
@@ -416,8 +419,20 @@ public class KnowledgeRetrievalTests
 
     private sealed class FakeEmbeddingService : IEmbeddingService
     {
-        public Task<float[]> EmbedAsync(string text, CancellationToken ct = default) =>
-            Task.FromResult(new[] { 1f, 0f });
+        public int QueryCalls { get; private set; }
+        public int DocumentCalls { get; private set; }
+
+        public Task<float[]> EmbedQueryAsync(string text, CancellationToken ct = default)
+        {
+            QueryCalls++;
+            return Task.FromResult(new[] { 1f, 0f });
+        }
+
+        public Task<float[]> EmbedAsync(string text, CancellationToken ct = default)
+        {
+            DocumentCalls++;
+            return Task.FromResult(new[] { 1f, 0f });
+        }
 
         public Task<IReadOnlyList<float[]>> EmbedBatchAsync(IReadOnlyList<string> texts, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 1f, 0f }).ToList());

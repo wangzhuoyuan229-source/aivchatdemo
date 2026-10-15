@@ -32,6 +32,16 @@ public class OpenAIEmbeddingService : IEmbeddingService
         _logger = logger;
     }
 
+    public async Task<float[]> EmbedQueryAsync(string text, CancellationToken ct = default)
+    {
+        var settings = await _config.LoadAsync(ct);
+        var modelName = settings.EmbeddingModel.Trim().Split('/').Last();
+        if (!string.IsNullOrWhiteSpace(text) &&
+            modelName.StartsWith("Qwen3-Embedding-", StringComparison.OrdinalIgnoreCase))
+            text = "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: " + text;
+        return await EmbedAsync(text, ct);
+    }
+
     public async Task<float[]> EmbedAsync(string text, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(text))

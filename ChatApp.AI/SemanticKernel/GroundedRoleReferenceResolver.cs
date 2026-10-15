@@ -18,11 +18,25 @@ public sealed class GroundedRoleReferenceResolver : IRoleReferenceResolver
         _knowledge = knowledge;
     }
 
-    public async Task<RoleResolutionResult> ResolveAsync(
+    public Task<RoleResolutionResult> ResolveAsync(
         Role mainRole,
         IReadOnlyList<string> names,
         SceneDecisionAuthor author,
-        CancellationToken ct = default)
+        CancellationToken ct = default) => ResolveCoreAsync(mainRole, names, author, null, ct);
+
+    public Task<RoleResolutionResult> ResolveInContextAsync(
+        Role mainRole,
+        IReadOnlyList<string> names,
+        SceneDecisionAuthor author,
+        string sourceText,
+        CancellationToken ct = default) => ResolveCoreAsync(mainRole, names, author, sourceText, ct);
+
+    private async Task<RoleResolutionResult> ResolveCoreAsync(
+        Role mainRole,
+        IReadOnlyList<string> names,
+        SceneDecisionAuthor author,
+        string? sourceText,
+        CancellationToken ct)
     {
         var requested = names
             .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -38,6 +52,26 @@ public sealed class GroundedRoleReferenceResolver : IRoleReferenceResolver
             .GroupBy(role => role.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
         var mainGroupIds = await _roles.GetKnowledgeGroupIdsAsync(mainRole.Id, ct);
+        if (author == SceneDecisionAuthor.User)
+        {
+            var namesToResolve = requested.Where(name => !existingByName.ContainsKey(name)).ToList();
+            if (namesToResolve.Count > 0)
+            {
+                var nameResolution = await _knowledge.ResolveNamesAsync(
+                    mainGroupIds,
+                    sourceText ?? string.Join('\n', namesToResolve),
+                    allRoles.Where(role => !role.IsHiddenSceneRole).Select(role => role.Name).ToList(),
+                    ct);
+                var canonicalByMention = nameResolution.Matches
+                    .GroupBy(match => match.Mention, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.First().CanonicalName, StringComparer.OrdinalIgnoreCase);
+                requested = requested
+                    .Select(name => !existingByName.ContainsKey(name) && canonicalByMention.TryGetValue(name, out var canonical)
+                        ? canonical : name)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+        }
         var exactEvidence = await _knowledge.FindExactRoleEvidenceAsync(mainGroupIds, requested, ct);
         var evidenceByName = exactEvidence.ToDictionary(
             item => item.Name,

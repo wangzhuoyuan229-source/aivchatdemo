@@ -14,6 +14,9 @@ public sealed class KnowledgeRetrievalRequest
 {
     public string Query { get; init; } = string.Empty;
 
+    /// <summary>Current input determines pending name ambiguities; historical questions must not reopen them.</summary>
+    public string? CurrentUserText { get; init; }
+
     /// <summary>True when the current topic asks about the role's visible appearance.</summary>
     public bool AppearanceFocused { get; init; }
 
@@ -83,6 +86,8 @@ public sealed class KnowledgeRetrievalResult
     public IReadOnlyList<KnowledgeImageHit> ImageHits { get; init; } = Array.Empty<KnowledgeImageHit>();
 
     public string? Detail { get; init; }
+
+    public KnowledgeNameResolution NameResolution { get; init; } = new();
 
     public static KnowledgeRetrievalResult Disabled(string? detail = null) => new()
     {
