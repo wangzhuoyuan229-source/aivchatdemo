@@ -33,7 +33,7 @@ public partial class MainViewModel : ViewModelBase, INavigation
     [ObservableProperty] private ViewModelBase? _middleView;
     [ObservableProperty] private ViewModelBase? _rightView;
     [ObservableProperty] private string _currentPageKey = "roles";
-    [ObservableProperty] private string _windowTitle = "AI 角色扮演聊天";
+    [ObservableProperty] private string _windowTitle = $"AI 角色扮演聊天 v{typeof(MainViewModel).Assembly.GetName().Version!.ToString(3)}";
     [ObservableProperty] private bool _isDeveloperHelpOpen;
     public IReadOnlyList<DeveloperSocial> DeveloperSocialItems { get; } = DeveloperSocials.All;
 

@@ -24,8 +24,16 @@ public class ReleaseBaselineTests
         Assert.Equal($"{ExpectedVersion}.0", fileVersion);
         Assert.Contains($"<string>{ExpectedVersion}</string>",
             File.ReadAllText(Path.Combine(root, "ChatApp.UI", "Platforms", "macOS", "Info.plist")));
-        Assert.Contains($"Text=\"v{ExpectedVersion}\"",
-            File.ReadAllText(Path.Combine(root, "ChatApp.UI", "MainWindow.xaml")));
+        var mainWindow = XDocument.Load(Path.Combine(root, "ChatApp.UI", "MainWindow.xaml"));
+        Assert.Equal("{Binding WindowTitle}", mainWindow.Root?.Attribute("Title")?.Value);
+        var mainViewModel = new MainViewModel(null!, NullLogger<MainViewModel>.Instance);
+        Assert.Equal($"AI 角色扮演聊天 v{ExpectedVersion}", mainViewModel.WindowTitle);
+        var staticVersionLabels = mainWindow.Descendants()
+            .Where(element => element.Name.LocalName == "TextBlock")
+            .Select(element => element.Attribute("Text")?.Value)
+            .Where(text => text?.StartsWith("v", StringComparison.Ordinal) == true
+                && Version.TryParse(text[1..], out _));
+        Assert.All(staticVersionLabels, text => Assert.Equal($"v{ExpectedVersion}", text));
         Assert.Contains($"当前版本：**v{ExpectedVersion}**",
             File.ReadAllText(Path.Combine(root, "README.md")));
         Assert.Contains($"## [{ExpectedVersion}] - 2026-09-06",
@@ -135,13 +143,15 @@ public class ReleaseBaselineTests
     {
         var root = FindRepositoryRoot();
         var packages = XDocument.Load(Path.Combine(root, "Directory.Packages.props"));
-        var avaloniaPackages = packages.Descendants("PackageVersion")
-            .Where(element => element.Attribute("Include")?.Value.StartsWith("Avalonia", StringComparison.Ordinal) == true)
-            .ToArray();
-
-        Assert.NotEmpty(avaloniaPackages);
-        Assert.All(avaloniaPackages, element =>
-            Assert.Equal("12.1.1", element.Attribute("Version")?.Value));
+        foreach (var packageName in new[]
+        {
+            "Avalonia", "Avalonia.Desktop", "Avalonia.Fonts.Inter", "Avalonia.Themes.Fluent"
+        })
+        {
+            var package = Assert.Single(packages.Descendants("PackageVersion")
+                .Where(element => element.Attribute("Include")?.Value == packageName));
+            Assert.Equal("12.1.1", package.Attribute("Version")?.Value);
+        }
     }
 
     [Fact]
