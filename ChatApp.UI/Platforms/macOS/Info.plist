@@ -5,21 +5,21 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>ChatApp</string>
+  <string>ChatApp Lite</string>
   <key>CFBundleExecutable</key>
   <string>ChatApp.UI</string>
   <key>CFBundleIdentifier</key>
-  <string>com.sasgit.chatapp</string>
+  <string>com.sasgit.chatapp.lite</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>ChatApp</string>
+  <string>ChatApp Lite</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.4.7</string>
+  <string>2.0.0</string>
   <key>CFBundleVersion</key>
-  <string>12</string>
+  <string>13</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>

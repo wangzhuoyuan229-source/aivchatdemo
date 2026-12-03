@@ -1,0 +1,21 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ChatApp.UI.Controls.ContourBackground"
+             IsHitTestVisible="False" ClipToBounds="True">
+  <UserControl.Resources>
+    <RadialGradientBrush x:Key="ContourFade" RadiusX="50%" RadiusY="50%">
+      <GradientStop Color="White" Offset="0.27" />
+      <GradientStop Color="Transparent" Offset="1" />
+    </RadialGradientBrush>
+  </UserControl.Resources>
+  <Grid>
+    <Path x:Name="UpperContours" Width="970" Height="700" Margin="0,-192,-220,0"
+          HorizontalAlignment="Right" VerticalAlignment="Top"
+          Stretch="Fill" Stroke="{DynamicResource Ink}" StrokeThickness="1"
+          Opacity="0.23" OpacityMask="{StaticResource ContourFade}" />
+    <Path x:Name="LowerContours" Width="720" Height="590" Margin="-250,0,0,-205"
+          HorizontalAlignment="Left" VerticalAlignment="Bottom"
+          Stretch="Fill" Stroke="{DynamicResource Ink}" StrokeThickness="1"
+          Opacity="0.15" OpacityMask="{StaticResource ContourFade}" />
+  </Grid>
+</UserControl>

@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -7,59 +6,35 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
-    <Version>1.4.7</Version>
-    <AssemblyVersion>1.4.7.0</AssemblyVersion>
-    <FileVersion>1.4.7.0</FileVersion>
+    <Version>2.0.0</Version>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
     <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
     <Product>ChatApp</Product>
     <Company>ChatApp</Company>
   </PropertyGroup>
-
   <ItemGroup>
     <PackageReference Include="Avalonia" ExcludeAssets="analyzers" />
     <PackageReference Include="Avalonia.Desktop" />
     <PackageReference Include="Avalonia.Fonts.Inter" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
-    <PackageReference Include="CommunityToolkit.Mvvm" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" />
-    <PackageReference Include="Microsoft.Extensions.Configuration" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.Json" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Debug" />
   </ItemGroup>
-
   <ItemGroup>
     <AvaloniaResource Include="**\*.xaml" />
     <AvaloniaResource Include="Assets\icon.png" />
-    <AvaloniaResource Include="Assets\user-avatar.jpg" />
-    <AvaloniaResource Include="Assets\Icons\*.png" />
-    <AvaloniaResource Include="Assets\Social\*.png" />
+    <AvaloniaResource Include="Assets\Fonts\Saira.ttf" />
+    <AvaloniaResource Include="Assets\Contours\*.path" />
+    <Content Include="Assets\Fonts\Saira-OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
-
   <ItemGroup>
     <Content Include="Assets\AppIcon.icns">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
   </ItemGroup>
-
-  <!--
-    Ship the repository's knowledge corpus as ordinary files beside the executable.
-    The app indexes this immutable copy into the per-user database on first use.
-  -->
-  <ItemGroup>
-    <Content Include="..\知识库\**\*"
-             Exclude="..\知识库\**\.DS_Store">
-      <Link>BundledKnowledge\%(RecursiveDir)%(Filename)%(Extension)</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
-  </ItemGroup>
-
   <ItemGroup>
     <ProjectReference Include="..\ChatApp.Core\ChatApp.Core.csproj" />
     <ProjectReference Include="..\ChatApp.Infrastructure\ChatApp.Infrastructure.csproj" />
     <ProjectReference Include="..\ChatApp.AI\ChatApp.AI.csproj" />
   </ItemGroup>
-
 </Project>

@@ -1,0 +1,203 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="using:ChatApp.UI.Controls">
+  <Styles.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="Paper">#F4F4F2</SolidColorBrush>
+          <SolidColorBrush x:Key="Panel">#FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="Ink">#161616</SolidColorBrush>
+          <SolidColorBrush x:Key="Muted">#575752</SolidColorBrush>
+          <SolidColorBrush x:Key="Rule">#D5D5CF</SolidColorBrush>
+          <SolidColorBrush x:Key="InputBorder">#85857C</SolidColorBrush>
+          <SolidColorBrush x:Key="Chip">#E6E6E1</SolidColorBrush>
+          <SolidColorBrush x:Key="Trace">#161616</SolidColorBrush>
+          <SolidColorBrush x:Key="PrimaryFill">#161616</SolidColorBrush>
+          <SolidColorBrush x:Key="PrimaryText">#FFFFFF</SolidColorBrush>
+          <Color x:Key="SystemAccentColor">#161616</Color>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="Paper">#191919</SolidColorBrush>
+          <SolidColorBrush x:Key="Panel">#222222</SolidColorBrush>
+          <SolidColorBrush x:Key="Ink">#EDEDED</SolidColorBrush>
+          <SolidColorBrush x:Key="Muted">#ABABA3</SolidColorBrush>
+          <SolidColorBrush x:Key="Rule">#41413E</SolidColorBrush>
+          <SolidColorBrush x:Key="InputBorder">#777770</SolidColorBrush>
+          <SolidColorBrush x:Key="Chip">#2F2F2D</SolidColorBrush>
+          <SolidColorBrush x:Key="Trace">#FFFA00</SolidColorBrush>
+          <SolidColorBrush x:Key="PrimaryFill">#EDEDED</SolidColorBrush>
+          <SolidColorBrush x:Key="PrimaryText">#161616</SolidColorBrush>
+          <Color x:Key="SystemAccentColor">#F4F4F2</Color>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <SolidColorBrush x:Key="Signal">#FFFA00</SolidColorBrush>
+      <SolidColorBrush x:Key="SignalInk">#000000</SolidColorBrush>
+      <SolidColorBrush x:Key="CommandBar">#161616</SolidColorBrush>
+      <FontFamily x:Key="DisplayFont">avares://ChatApp.UI/Assets/Fonts#Saira, Inter</FontFamily>
+      <DrawingBrush x:Key="Hatch" TileMode="Tile" DestinationRect="0,0,8,8" Stretch="None">
+        <DrawingBrush.Drawing>
+          <DrawingGroup>
+            <GeometryDrawing Brush="Transparent" Geometry="M 0,0 H 8 V 8 H 0 Z" />
+            <GeometryDrawing Geometry="M 0,8 L 8,0">
+              <GeometryDrawing.Pen>
+                <Pen Brush="#406B6B62" Thickness="1" />
+              </GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingBrush.Drawing>
+      </DrawingBrush>
+      <ControlTheme x:Key="CutCornerButtonTheme" TargetType="Button">
+        <Setter Property="Background" Value="{DynamicResource Chip}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+        <Setter Property="Padding" Value="16,8,20,8" />
+        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+          <ControlTemplate>
+            <ui:CutCornerBorder Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+              <ContentPresenter x:Name="PART_ContentPresenter"
+                                Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                Foreground="{TemplateBinding Foreground}"
+                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+            </ui:CutCornerBorder>
+          </ControlTemplate>
+        </Setter>
+      </ControlTheme>
+    </ResourceDictionary>
+  </Styles.Resources>
+
+  <Style Selector="TextBlock.heading">
+    <Setter Property="FontSize" Value="38" />
+    <Setter Property="FontWeight" Value="Bold" />
+  </Style>
+  <Style Selector="TextBlock.eyebrow">
+    <Setter Property="FontFamily" Value="{StaticResource DisplayFont}" />
+    <Setter Property="FontStretch" Value="Expanded" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="LetterSpacing" Value="2" />
+    <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+  </Style>
+  <Style Selector="TextBlock.pageLabel">
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="Background" Value="{StaticResource Signal}" />
+    <Setter Property="Foreground" Value="{StaticResource SignalInk}" />
+    <Setter Property="Padding" Value="7,2,6,2" />
+  </Style>
+  <Style Selector="TextBlock.muted">
+    <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+  </Style>
+  <Style Selector="TextBlock.fieldLabel">
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="FontSize" Value="13" />
+  </Style>
+  <Style Selector="Border.rule">
+    <Setter Property="Height" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource Rule}" />
+  </Style>
+  <Style Selector="Border.empty">
+    <Setter Property="Background" Value="{DynamicResource Panel}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Rule}" />
+    <Setter Property="BorderThickness" Value="0,0,0,1" />
+  </Style>
+  <Style Selector="Button">
+    <Setter Property="Theme" Value="{StaticResource CutCornerButtonTheme}" />
+  </Style>
+  <Style Selector="Button.command">
+    <Setter Property="Background" Value="#333330" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Button.primary">
+    <Setter Property="Background" Value="{DynamicResource PrimaryFill}" />
+    <Setter Property="Foreground" Value="{DynamicResource PrimaryText}" />
+  </Style>
+  <Style Selector="Button.open">
+    <Setter Property="Background" Value="{DynamicResource Panel}" />
+    <Setter Property="Padding" Value="14,10,15,10" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="FontSize" Value="16" />
+  </Style>
+  <Style Selector="Button.rowAction">
+    <Setter Property="Padding" Value="11,6,14,6" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="FontSize" Value="12" />
+  </Style>
+  <Style Selector="Button:pointerover, Button:focus-visible">
+    <Setter Property="Background" Value="{StaticResource Signal}" />
+    <Setter Property="Foreground" Value="{StaticResource SignalInk}" />
+  </Style>
+  <Style Selector="Button.open:pointerover TextBlock, Button.open:focus-visible TextBlock, Button.open:pressed TextBlock">
+    <Setter Property="Foreground" Value="{StaticResource SignalInk}" />
+  </Style>
+  <Style Selector="Button:pressed">
+    <Setter Property="Background" Value="{StaticResource Signal}" />
+    <Setter Property="Foreground" Value="{StaticResource SignalInk}" />
+    <Setter Property="Opacity" Value="0.84" />
+  </Style>
+  <Style Selector="Button:disabled">
+    <Setter Property="Opacity" Value="0.45" />
+  </Style>
+  <Style Selector="TextBox, ComboBox">
+    <Setter Property="Background" Value="{DynamicResource Panel}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource InputBorder}" />
+    <Setter Property="CornerRadius" Value="0" />
+    <Setter Property="MinHeight" Value="42" />
+    <Setter Property="Padding" Value="12,8" />
+  </Style>
+  <Style Selector="TextBox:focus-within /template/ Border#PART_BorderElement, ComboBox:focus-visible /template/ Border#Background">
+    <Setter Property="BorderBrush" Value="{DynamicResource Trace}" />
+  </Style>
+  <Style Selector="Border.message">
+    <Setter Property="Background" Value="{DynamicResource Panel}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Rule}" />
+    <Setter Property="BorderThickness" Value="0,0,0,1" />
+    <Setter Property="Padding" Value="16,13" />
+  </Style>
+  <Style Selector="Border.message.user">
+    <Setter Property="Background" Value="{DynamicResource Chip}" />
+  </Style>
+  <Style Selector="CheckBox.memory">
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="Padding" Value="8,10" />
+    <Setter Property="MinHeight" Value="44" />
+  </Style>
+  <Style Selector="Window.storyDialog">
+    <Setter Property="Background" Value="{DynamicResource Paper}" />
+    <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+  </Style>
+  <Style Selector="CheckBox">
+    <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+    <Setter Property="MinHeight" Value="36" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border x:Name="ChoiceFocus" BorderThickness="1" BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
+          <Grid ColumnDefinitions="20,*" ColumnSpacing="8">
+            <Border x:Name="ChoiceBox" Width="18" Height="18" VerticalAlignment="Center"
+                    BorderBrush="{DynamicResource InputBorder}" BorderThickness="1" />
+            <Path x:Name="ChoiceMark" IsVisible="False" Width="13" Height="10"
+                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                  Stroke="{StaticResource SignalInk}" StrokeThickness="2"
+                  Data="M 1,4 L 5,8 L 12,1" />
+            <ContentPresenter x:Name="PART_ContentPresenter" Grid.Column="1" VerticalAlignment="Center"
+                              Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" />
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="CheckBox:checked /template/ Border#ChoiceBox">
+    <Setter Property="Background" Value="{StaticResource Signal}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource InputBorder}" />
+  </Style>
+  <Style Selector="CheckBox:checked /template/ Path#ChoiceMark">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector="CheckBox:focus-visible /template/ Border#ChoiceFocus">
+    <Setter Property="BorderBrush" Value="{DynamicResource Ink}" />
+  </Style>
+</Styles>
