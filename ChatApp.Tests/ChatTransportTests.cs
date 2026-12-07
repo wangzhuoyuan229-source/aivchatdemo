@@ -10,7 +10,7 @@ namespace ChatApp.Tests;
 public sealed class ChatTransportTests
 {
     [Fact]
-    public async Task Reply_summary_memory_and_probe_all_use_the_chat_endpoint()
+    public async Task Reply_summary_memory_probe_and_title_all_use_the_chat_endpoint()
     {
         using var handler = new RecordedChatHandler();
         using var client = new HttpClient(handler);
@@ -22,7 +22,7 @@ public sealed class ChatTransportTests
             Assert.Equal("测试输出", result);
         }
 
-        Assert.Equal(4, handler.Requests.Count);
+        Assert.Equal(5, handler.Requests.Count);
         foreach (var (uri, json) in handler.Requests)
         {
             Assert.Equal("https://example.org/v1/chat/completions", uri);
@@ -32,6 +32,39 @@ public sealed class ChatTransportTests
             Assert.Equal("system", entries[0].GetProperty("role").GetString());
             Assert.Equal("user", entries[1].GetProperty("role").GetString());
         }
+    }
+
+    [Fact]
+    public async Task Title_transport_sends_only_once_even_when_the_server_is_retryable()
+    {
+        using var handler = new RecordedChatHandler { Status = HttpStatusCode.TooManyRequests };
+        using var client = new HttpClient(handler);
+        using var model = new RemoteChatModel(new("https://api.deepseek.com/v1", "deepseek-flash", "placeholder"), client);
+        await Assert.ThrowsAnyAsync<Exception>(() => model.CompleteAsync(
+            ChatPurpose.Title, [new(ChatSpeaker.User, "雨夜的码头")], CancellationToken.None));
+
+        var (uri, json) = Assert.Single(handler.Requests);
+        Assert.Equal("https://api.deepseek.com/v1/chat/completions", uri);
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal("disabled", document.RootElement.GetProperty("thinking").GetProperty("type").GetString());
+        Assert.Equal(64, document.RootElement.GetProperty("max_tokens").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(ChatPurpose.Reply, 3200)]
+    [InlineData(ChatPurpose.Summary, 1200)]
+    [InlineData(ChatPurpose.Memory, 1600)]
+    public async Task Official_deepseek_uses_max_tokens_for_every_request(ChatPurpose purpose, int limit)
+    {
+        using var handler = new RecordedChatHandler();
+        using var client = new HttpClient(handler);
+        using var model = new RemoteChatModel(new("https://api.deepseek.com/v1", "deepseek-flash", "placeholder"), client);
+        await model.CompleteAsync(purpose, [new(ChatSpeaker.User, "合成测试")], CancellationToken.None);
+        using var body = JsonDocument.Parse(Assert.Single(handler.Requests).Item2);
+        Assert.Equal(limit, body.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.False(body.RootElement.TryGetProperty("max_completion_tokens", out _));
+        if (purpose is ChatPurpose.Summary or ChatPurpose.Memory)
+            Assert.Equal("disabled", body.RootElement.GetProperty("thinking").GetProperty("type").GetString());
     }
 
     [Fact]
@@ -101,13 +134,14 @@ public sealed class ChatTransportTests
 
     private sealed class RecordedChatHandler : HttpMessageHandler
     {
+        public HttpStatusCode Status { get; init; } = HttpStatusCode.OK;
         public string FinishReason { get; init; } = "stop";
         public List<(string Path, string Body)> Requests { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Requests.Add((request.RequestUri!.AbsoluteUri, await request.Content!.ReadAsStringAsync(ct)));
-            return new HttpResponseMessage(HttpStatusCode.OK)
+            return new HttpResponseMessage(Status)
             {
                 Content = new StringContent("""
                     {"id":"local-test","object":"chat.completion","created":0,"model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":"测试输出"},"finish_reason":"FINISH_REASON"}],"usage":{"prompt_tokens":20,"completion_tokens":4,"total_tokens":24}}

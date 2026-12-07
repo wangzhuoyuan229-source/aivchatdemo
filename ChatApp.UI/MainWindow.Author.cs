@@ -54,6 +54,14 @@ public partial class MainWindow
                 {
                     store.SelectReplyVersion(id, reply.Id, versions[index + offset].Number);
                     RefreshTranscript(id);
+                    ScheduleTitle(id);
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    {
+                        var transcript = Field<ItemsControl>("Transcript");
+                        if (transcriptId == id && currentPage == "ChatPage" &&
+                            transcript.ContainerFromIndex(transcriptRows.Count - 1) is Avalonia.Controls.Presenters.ContentPresenter { Child: Control entry })
+                            FadeSlide(entry, 120, 0, offset * 6);
+                    }, Avalonia.Threading.DispatcherPriority.Loaded);
                     return Task.CompletedTask;
                 }
                 if (index > 0)
@@ -68,6 +76,7 @@ public partial class MainWindow
             {
                 store!.WithdrawTurn(id, reply.Id);
                 RefreshTranscript(id);
+                ScheduleTitle(id);
                 return Task.CompletedTask;
             });
         return actions;
@@ -77,11 +86,11 @@ public partial class MainWindow
     {
         var dialog = CreateDialog(title, out var content);
         var request = new TextBox { PlaceholderText = "输入本次要求", TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MaxLength = 2000 };
-        var confirm = new Button { Content = "生成", Classes = { "primary" } };
+        var confirm = new Button { Content = "生成", Classes = { "primary" }, IsDefault = true };
         confirm.Click += (_, _) =>
         {
             if (!string.IsNullOrWhiteSpace(request.Text))
-                dialog.Close(request.Text.Trim());
+                dialog.CloseWithMotion(request.Text.Trim());
         };
         content.Children.Add(request);
         content.Children.Add(confirm);
@@ -90,8 +99,32 @@ public partial class MainWindow
 
     private void LoreOptionChanged(object? sender, RoutedEventArgs e)
     {
-        if (this.FindControl<StackPanel>("LoreTerms") is { } terms)
-            terms.IsVisible = Field<CheckBox>("LoreOption").IsChecked == true;
+        if (this.FindControl<StackPanel>("LoreTerms") is not { } terms)
+            return;
+        var visible = Field<CheckBox>("LoreOption").IsChecked == true;
+        if (terms.IsVisible == visible && visible)
+        {
+            ResetSlide(terms);
+            terms.IsHitTestVisible = true;
+            terms.IsEnabled = true;
+            return;
+        }
+        if (visible)
+        {
+            terms.IsVisible = true;
+            FadeSlide(terms, 150, -4);
+        }
+        else if (terms.IsVisible)
+        {
+            terms.IsHitTestVisible = false;
+            terms.IsEnabled = false;
+            FadeSlide(terms, 120, 0, startOpacity: terms.Opacity, completed: () =>
+            {
+                terms.IsVisible = Field<CheckBox>("LoreOption").IsChecked == true;
+                terms.IsHitTestVisible = true;
+                terms.IsEnabled = true;
+            }, endOpacity: 0);
+        }
     }
 
     private void ResetLoreOption()
@@ -157,8 +190,8 @@ public partial class MainWindow
                 return;
             var dialog = CreateDialog("撤回上一轮", out var content);
             content.Children.Add(new TextBlock { Text = "撤回这条发言及对应回复？", TextWrapping = TextWrapping.Wrap });
-            var accept = new Button { Content = "确认撤回" };
-            accept.Click += (_, _) => dialog.Close(true);
+            var accept = new Button { Content = "确认撤回", IsDefault = true };
+            accept.Click += (_, _) => dialog.CloseWithMotion(true);
             content.Children.Add(accept);
             if (await dialog.ShowDialog<bool>(this))
                 Perform(() =>
@@ -166,6 +199,7 @@ public partial class MainWindow
                     store!.WithdrawTurn(id, replyId);
                     EndEditing();
                     RefreshTranscript(id);
+                    ScheduleTitle(id);
                 });
         };
         return new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Children = { edit, withdraw } };
@@ -225,6 +259,7 @@ public partial class MainWindow
             var notes = new TextBox { PlaceholderText = "角色设定、身份或口吻", MaxLength = 850, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
             var block = new CheckBox { Content = "移出场景并禁止自动回归" };
             var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var notice = new Notice(feedback, feedback);
             string sourceUrl = "";
 
             void RefreshRoster()
@@ -240,7 +275,7 @@ public partial class MainWindow
                         notes.Text = character.Notes;
                         block.IsChecked = character.BlockReturn;
                         sourceUrl = character.SourceUrl;
-                        feedback.Text = character.SourceUrl;
+                        notice.Show(character.SourceUrl, persistent: true);
                     };
                     roster.Children.Add(select);
                 }
@@ -258,7 +293,7 @@ public partial class MainWindow
                         notes.Text = string.Join("\n", group.Select(fact => fact.Text));
                         block.IsChecked = false;
                         sourceUrl = "";
-                        feedback.Text = "";
+                        notice.Show("");
                     };
                     roster.Children.Add(select);
                 }
@@ -271,14 +306,14 @@ public partial class MainWindow
             {
                 store.SaveCharacter(id, new(name.Text ?? "", notes.Text ?? "", block.IsChecked == true, sourceUrl));
                 RefreshRoster();
-                feedback.Text = "已保存角色设定。";
+                notice.Show("已保存角色设定。");
             });
             remove.Click += (_, _) => Perform(() =>
             {
                 store.RemoveCharacter(id, name.Text ?? "");
                 sourceUrl = "";
                 RefreshRoster();
-                feedback.Text = "已移除手工设定。";
+                notice.Show("已移除手工设定。");
             });
             lookup.Click += async (_, _) =>
             {
@@ -288,29 +323,29 @@ public partial class MainWindow
                 dialog.Closed += CancelLookup;
                 try
                 {
-                    feedback.Text = "正在查询公开角色资料…";
-                    using var wiki = new MoegirlSearch();
+                    notice.Show("正在查询公开角色资料…", persistent: true);
+                    using var wiki = new LoreSearchService();
                     var results = await wiki.SearchAsync(new(name.Text ?? "", work.Text ?? ""), cancellation.Token);
                     if (results.Count == 0)
                     {
-                        feedback.Text = "未取得资料。可以继续补写角色设定。";
+                        notice.Show("未取得资料。可以继续补写角色设定。");
                         return;
                     }
                     var article = await ChooseArticleAsync(dialog, results, cancellation.Token);
                     if (article is null)
                     {
-                        feedback.Text = "已取消选择。";
+                        notice.Show("已取消选择。");
                         return;
                     }
                     // The extract stays in the preview. The user writes the story-specific setting.
                     name.Text = article.Title;
                     sourceUrl = article.Url;
-                    feedback.Text = $"已选来源，填写需要保留的设定后点「保存角色」。\n{sourceUrl}";
+                    notice.Show($"已选来源，填写需要保留的设定后点「保存角色」。\n{sourceUrl}", persistent: true);
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
                 catch (Exception error)
                 {
-                    feedback.Text = error is InvalidOperationException ? error.Message : "资料查询失败。";
+                    notice.Show(error is InvalidOperationException ? error.Message : "资料查询失败。");
                 }
                 finally
                 {
@@ -340,20 +375,20 @@ public partial class MainWindow
             content.Children.Add(SourceLink(article.Title, article.Url));
             content.Children.Add(new SelectableTextBlock { Text = article.Extract, TextWrapping = TextWrapping.Wrap });
             var use = new Button { Content = "使用此条资料" };
-            use.Click += (_, _) => dialog.Close(article);
+            use.Click += (_, _) => dialog.CloseWithMotion(article);
             content.Children.Add(use);
         }
         var cancel = new Button { Content = "跳过资料" };
-        cancel.Click += (_, _) => dialog.Close();
+        cancel.Click += (_, _) => dialog.CloseWithMotion();
         content.Children.Add(cancel);
         using var registration = ct.Register(() => Avalonia.Threading.Dispatcher.UIThread.Post(() => dialog.Close()));
         return await dialog.ShowDialog<LoreArticle?>(owner);
     }
 
-    private static Window CreateDialog(string title, out StackPanel content)
+    private static MotionDialog CreateDialog(string title, out StackPanel content)
     {
         content = new StackPanel { Margin = new Thickness(20), Spacing = 10 };
-        var window = new Window
+        var window = new MotionDialog
         {
             Title = title, Width = 480, MaxHeight = 620, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, CanResize = false,
@@ -363,13 +398,71 @@ public partial class MainWindow
         return window;
     }
 
+    private sealed class MotionDialog : Window
+    {
+        private bool closing;
+        private bool committingClose;
+        private bool closed;
+
+        public MotionDialog()
+        {
+            AddPressFeedback(this);
+            Opened += (_, _) => FadeSlide((Control)Content!, 160, 8);
+            Closed += (_, _) => closed = true;
+            KeyDown += (_, args) =>
+            {
+                if (args.Key != Avalonia.Input.Key.Escape || args.Handled)
+                    return;
+                args.Handled = true;
+                CloseWithMotion();
+            };
+        }
+
+        public void CloseWithMotion(object? result = null)
+        {
+            if (closing)
+                return;
+            closing = true;
+            var body = (Control)Content!;
+            body.IsEnabled = false;
+            FadeSlide(body, 120, 0, startOpacity: body.Opacity, completed: () =>
+            {
+                if (!closed)
+                {
+                    committingClose = true;
+                    Close(result);
+                }
+            }, endOpacity: 0);
+        }
+
+        protected override void OnClosing(WindowClosingEventArgs args)
+        {
+            base.OnClosing(args);
+            if (args.Cancel || args.IsProgrammatic || committingClose ||
+                args.CloseReason != WindowCloseReason.WindowClosing || !MotionPreferences.Allowed)
+                return;
+            args.Cancel = true;
+            CloseWithMotion();
+        }
+    }
+
     private sealed class InteractiveLoreSearch(Window owner, ILoreSearch wiki) : ILoreSearch
     {
         public string? ResultNotice { get; private set; }
 
         public async Task<IReadOnlyList<LoreArticle>> SearchAsync(LoreQuery query, CancellationToken ct)
         {
-            var results = await wiki.SearchAsync(query, ct);
+            IReadOnlyList<LoreArticle> results;
+            try
+            {
+                results = await wiki.SearchAsync(query, ct);
+            }
+            catch (InvalidOperationException error)
+            {
+                ResultNotice = error.Message + " 本轮继续使用现有故事。";
+                return [];
+            }
+            ct.ThrowIfCancellationRequested();
             if (results.Count > 1)
             {
                 var selected = await ChooseArticleAsync(owner, results, ct);

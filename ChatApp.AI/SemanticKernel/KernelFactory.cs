@@ -21,7 +21,9 @@ public static class KernelFactory
     public static Kernel Build(
         AiSettings settings,
         TimeSpan? requestTimeout = null,
-        HttpClient? chatHttpClient = null)
+        HttpClient? chatHttpClient = null,
+        bool titleRequest = false,
+        bool normalizeDeepSeekChatTokens = false)
     {
         if (string.IsNullOrWhiteSpace(settings.ApiKey))
             throw new InvalidOperationException("API Key 未配置，请先在设置中填写。");
@@ -39,11 +41,12 @@ public static class KernelFactory
         }
 
         var builder = Kernel.CreateBuilder();
-        if (UsesSiliconFlowDeepSeekV4Flash(settings))
+        var siliconFlow = UsesSiliconFlowDeepSeekV4Flash(settings);
+        var officialDeepSeek = chatClient.BaseAddress!.IdnHost.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase);
+        if (siliconFlow || titleRequest || (officialDeepSeek && normalizeDeepSeekChatTokens))
         {
-            // SK does not forward arbitrary ExtensionData to ChatCompletionOptions.
-            // Apply the provider switch after SDK serialization, using the same
-            // pooled/caller-owned transport and its existing timeout.
+            // Title retries are owned by the persisted job. Apply provider-specific
+            // settings after serialization because SK does not forward ExtensionData.
             var options = new OpenAIClientOptions
             {
                 Endpoint = NormalizeEndpoint(chatClient.BaseAddress!.ToString()),
@@ -51,7 +54,10 @@ public static class KernelFactory
                 RetryPolicy = new ClientRetryPolicy(maxRetries: 0),
                 NetworkTimeout = Timeout.InfiniteTimeSpan
             };
-            options.AddPolicy(new SiliconFlowChatRequestPolicy(), PipelinePosition.PerCall);
+            if (siliconFlow)
+                options.AddPolicy(new SiliconFlowChatRequestPolicy(), PipelinePosition.PerCall);
+            else if (officialDeepSeek)
+                options.AddPolicy(new DeepSeekChatRequestPolicy(disableThinking: titleRequest), PipelinePosition.PerCall);
             builder.AddOpenAIChatCompletion(settings.ChatModel,
                 new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options));
         }

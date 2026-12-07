@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
@@ -29,6 +28,14 @@ public partial class ContourBackground : UserControl
         lowerPath.RenderTransform = lower;
         timer.Tick += (_, _) =>
         {
+            if (!MotionPreferences.Allowed || window?.WindowState == WindowState.Minimized)
+            {
+                elapsed.Stop();
+                timer.Interval = TimeSpan.FromMilliseconds(300);
+                return;
+            }
+            timer.Interval = TimeSpan.FromMilliseconds(33);
+            elapsed.Start();
             var seconds = elapsed.Elapsed.TotalSeconds;
             upper.X = 22 * Math.Sin(seconds * 2 * Math.PI / 54);
             upper.Y = 15 * Math.Sin(seconds * 2 * Math.PI / 71);
@@ -70,9 +77,7 @@ public partial class ContourBackground : UserControl
 
     private void StartDrifting(object? sender, EventArgs e)
     {
-        if (!SystemAllowsMotion())
-            return;
-        elapsed.Start();
+        timer.Interval = TimeSpan.FromMilliseconds(MotionPreferences.Allowed ? 33 : 300);
         timer.Start();
     }
 
@@ -82,32 +87,4 @@ public partial class ContourBackground : UserControl
         elapsed.Stop();
     }
 
-    private static bool SystemAllowsMotion()
-    {
-        if (OperatingSystem.IsMacOS())
-        {
-            var workspace = SendPointer(GetClass("NSWorkspace"), RegisterSelector("sharedWorkspace"));
-            return workspace != IntPtr.Zero && SendBool(workspace, RegisterSelector("accessibilityDisplayShouldReduceMotion")) == 0;
-        }
-
-        const uint getClientAreaAnimation = 0x1042;
-        return OperatingSystem.IsWindows() &&
-            SystemParametersInfoW(getClientAreaAnimation, 0, out var enabled, 0) && enabled != 0;
-    }
-
-    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_getClass")]
-    private static extern IntPtr GetClass(string name);
-
-    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "sel_registerName")]
-    private static extern IntPtr RegisterSelector(string name);
-
-    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
-    private static extern IntPtr SendPointer(IntPtr receiver, IntPtr selector);
-
-    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
-    private static extern byte SendBool(IntPtr receiver, IntPtr selector);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SystemParametersInfoW(uint action, uint parameter, out int value, uint flags);
 }

@@ -497,7 +497,8 @@
           "Avalonia.Themes.Fluent": "[12.1.1, )",
           "ChatApp.AI": "[1.0.0, )",
           "ChatApp.Core": "[1.0.0, )",
-          "ChatApp.Infrastructure": "[1.0.0, )"
+          "ChatApp.Infrastructure": "[1.0.0, )",
+          "Motion.Avalonia": "[1.0.0, )"
         }
       },
       "Avalonia": {
@@ -597,6 +598,15 @@
           "Microsoft.Extensions.AI.OpenAI": "10.0.1-preview.1.25571.5",
           "Microsoft.SemanticKernel.Core": "1.71.0",
           "OpenAI": "2.7.0"
+        }
+      },
+      "Motion.Avalonia": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "fDUFQyZXz7aprw1zdJtMsOJm/LKZvcGAauksQWbSmfip6Kij9fPaJE3DaxPUazAaA8y95ht5HCivyvg/f666mw==",
+        "dependencies": {
+          "Avalonia": "12.0.0"
         }
       },
       "SkiaSharp": {

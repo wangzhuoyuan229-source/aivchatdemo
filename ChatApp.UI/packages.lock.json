@@ -45,6 +45,15 @@
           "Avalonia": "12.1.1"
         }
       },
+      "Motion.Avalonia": {
+        "type": "Direct",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "fDUFQyZXz7aprw1zdJtMsOJm/LKZvcGAauksQWbSmfip6Kij9fPaJE3DaxPUazAaA8y95ht5HCivyvg/f666mw==",
+        "dependencies": {
+          "Avalonia": "12.0.0"
+        }
+      },
       "Avalonia.Angle.Windows.Natives": {
         "type": "Transitive",
         "resolved": "2.1.27548.20260419",

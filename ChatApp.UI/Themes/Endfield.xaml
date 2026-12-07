@@ -141,6 +141,14 @@
   <Style Selector="Button:disabled">
     <Setter Property="Opacity" Value="0.45" />
   </Style>
+  <Style Selector="SelectableTextBlock">
+    <Setter Property="SelectionBrush" Value="{StaticResource Signal}" />
+    <Setter Property="SelectionForegroundBrush" Value="{StaticResource SignalInk}" />
+  </Style>
+  <Style Selector="TextBox">
+    <Setter Property="SelectionBrush" Value="{StaticResource Signal}" />
+    <Setter Property="SelectionForegroundBrush" Value="{StaticResource SignalInk}" />
+  </Style>
   <Style Selector="TextBox, ComboBox">
     <Setter Property="Background" Value="{DynamicResource Panel}" />
     <Setter Property="Foreground" Value="{DynamicResource Ink}" />
@@ -156,10 +164,20 @@
     <Setter Property="Background" Value="{DynamicResource Panel}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Rule}" />
     <Setter Property="BorderThickness" Value="0,0,0,1" />
-    <Setter Property="Padding" Value="16,13" />
+    <Setter Property="Padding" Value="16,10" />
   </Style>
   <Style Selector="Border.message.user">
     <Setter Property="Background" Value="{DynamicResource Chip}" />
+    <Setter Property="BorderBrush" Value="{StaticResource Signal}" />
+    <Setter Property="BorderThickness" Value="0,0,3,0" />
+    <Setter Property="Padding" Value="14,8" />
+  </Style>
+  <Style Selector="Border.message.user TextBlock.speaker">
+    <Setter Property="Foreground" Value="{DynamicResource Trace}" />
+  </Style>
+  <Style Selector="Border.message.user Button.rowAction">
+    <Setter Property="MinHeight" Value="26" />
+    <Setter Property="Padding" Value="7,3" />
   </Style>
   <Style Selector="CheckBox.memory">
     <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -175,7 +193,7 @@
     <Setter Property="MinHeight" Value="36" />
     <Setter Property="Template">
       <ControlTemplate>
-        <Border x:Name="ChoiceFocus" BorderThickness="1" BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
+        <Border x:Name="ChoiceFocus" Background="Transparent" BorderThickness="1" BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
           <Grid ColumnDefinitions="20,*" ColumnSpacing="8">
             <Border x:Name="ChoiceBox" Width="18" Height="18" VerticalAlignment="Center"
                     BorderBrush="{DynamicResource InputBorder}" BorderThickness="1" />

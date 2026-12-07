@@ -127,5 +127,6 @@ public sealed partial class ConversationStore
             INSERT INTO ReplyMemorySources SELECT $mid, value FROM json_each($deps);
             """, tx, ("$mid", messageId), ("$number", number), ("$deps", dependencies));
         select.ExecuteNonQuery();
+        RefreshTitleDraft(db, tx, id);
     }
 }

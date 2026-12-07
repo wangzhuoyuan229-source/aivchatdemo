@@ -1,0 +1,19 @@
+{
+  "branch": "chatgpt-mode-v2",
+  "head": "1364378434ca5b5a38b2b4ad2e2cd6893c1629f9",
+  "fixture_sha256": "0ca36ec035bb646455e1431ec34d53cd1f7c9171c968732b8fbd607a58df7d3f",
+  "sources": {
+    "ChatApp.AI/Lightweight/ChatModel.cs": "637714bd16ec4cb4641b11c1eb4a79fe42259aa7d6607db350d52800895ebc18",
+    "ChatApp.AI/Lightweight/ChatOrchestrator.cs": "90f4c1974644f648d40d390f4685afa9df196258d44716f3b37d8a4ca32ff2b5",
+    "ChatApp.AI/Lightweight/ChatPrompts.cs": "e1d5028835c17067e8d2b5a6c19cdab7f257a155ee10d9a4322e5d198d91677b",
+    "ChatApp.AI/Lightweight/ConversationMemoryService.cs": "6406378895896d2bbffa7834a69b2cbfa857781accd6b4611aafe15589a1ed8d",
+    "ChatApp.AI/Lightweight/MoegirlSearch.cs": "c01caa985a14dd5c73bbf0946caff1e07638fa167de7aa2c3fc7fad9dc4fbdba",
+    "ChatApp.AI/SemanticKernel/KernelFactory.cs": "53d7f77cd9a026b09cadfe301d3a42cdf50fb3f4ad92a44419d759528b38edc6",
+    "ChatApp.Core/Lightweight/ConversationModels.cs": "efec576810ae214eaee9e123f8bb160d701d0885d21fb404ecdcced2b07a9635",
+    "ChatApp.Core/Settings/ChatProvider.cs": "5746acf90b4303998e0659cb82d442e0b716e38af92bd38817623e9f842f70c9",
+    "ChatApp.Infrastructure/Lightweight/ConversationStore.Author.cs": "4f64dcf75477ddf3e756528b0b276c00a490de4ab0fca495ad176dd7bdbb9b29",
+    "ChatApp.Infrastructure/Lightweight/ConversationStore.Story.cs": "55dc7f052a92d00236351648e8a52a4c62a0c41112b0c1a6f4fd23a7af2867a6",
+    "ChatApp.Infrastructure/Lightweight/ConversationStore.cs": "44fa014a5d53b7721447be7c54624d0f0f94f6a4ae0e6b346e67971a8cc5e3af",
+    "ChatApp.UI/MainWindow.xaml.cs": "3096b8a19a1897f7511a394b8ae33c0632c7e3dfe389dc950049dda352f1aba9"
+  }
+}

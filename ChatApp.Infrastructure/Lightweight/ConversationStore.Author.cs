@@ -6,11 +6,13 @@ namespace ChatApp.Infrastructure.Lightweight;
 
 public sealed partial class ConversationStore
 {
+    private const int CurrentSchemaVersion = 6;
+
     private static void BackupBeforeUpgrade(SqliteConnection db, string path)
     {
         using var version = Command(db, "PRAGMA user_version");
         using var tables = Command(db, "SELECT 1 FROM sqlite_master WHERE name = 'Conversations'");
-        if (Convert.ToInt32(version.ExecuteScalar()) >= 2 || tables.ExecuteScalar() is null)
+        if (Convert.ToInt32(version.ExecuteScalar()) >= CurrentSchemaVersion || tables.ExecuteScalar() is null)
             return;
 
         var backupPath = path + ".pre-upgrade-" + Guid.NewGuid().ToString("N") + ".bak";
@@ -27,16 +29,38 @@ public sealed partial class ConversationStore
     {
         using var version = Command(db, "PRAGMA user_version", tx);
         var current = Convert.ToInt32(version.ExecuteScalar());
-        if (current == 2)
+        if (current == CurrentSchemaVersion)
             return;
-        if (current == 1)
-        {
-            UpgradeStoryReplies(db, tx);
-            return;
-        }
-        if (current != 0)
+        if (current < 0 || current > CurrentSchemaVersion)
             throw new InvalidOperationException("此数据库需用更新版本的 ChatApp 打开。");
+        if (current == 0)
+            UpgradeAuthorMode(db, tx);
+        if (current <= 1)
+            UpgradeStoryReplies(db, tx);
+        if (current <= 2)
+            UpgradeConversationTitles(db, tx);
+        if (current <= 3)
+        {
+            using var evidence = Command(db, "ALTER TABLE MemoryEntries ADD COLUMN EvidenceVersion INTEGER", tx);
+            evidence.ExecuteNonQuery();
+        }
+        if (current <= 4)
+        {
+            using var manual = Command(db, """
+                ALTER TABLE MemoryEntries ADD COLUMN Manual INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE MemoryEntries ADD COLUMN Locked INTEGER NOT NULL DEFAULT 0;
+                """, tx);
+            manual.ExecuteNonQuery();
+        }
+        using var forget = Command(db, """
+            ALTER TABLE Conversations ADD COLUMN ForgottenThrough INTEGER NOT NULL DEFAULT 0;
+            PRAGMA user_version = 6;
+            """, tx);
+        forget.ExecuteNonQuery();
+    }
 
+    private static void UpgradeAuthorMode(SqliteConnection db, SqliteTransaction tx)
+    {
         using var upgrade = Command(db, """
             ALTER TABLE Conversations ADD COLUMN Mode INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE Conversations ADD COLUMN Revision INTEGER NOT NULL DEFAULT 0;
@@ -109,7 +133,6 @@ public sealed partial class ConversationStore
             PRAGMA user_version = 1;
             """, tx);
         upgrade.ExecuteNonQuery();
-        UpgradeStoryReplies(db, tx);
     }
 
     private const string IsExternalGranted = """
@@ -121,7 +144,7 @@ public sealed partial class ConversationStore
     {
         using var db = Open();
         using var query = Command(db, $"""
-            SELECT m.Id, m.ConversationId, m.Content, m.Keywords, m.Subject, m.Attribute, m.Evidence
+            SELECT m.Id, m.ConversationId, m.Content, m.Keywords, m.Subject, m.Attribute, m.Evidence, m.EvidenceVersion, m.Manual
             FROM MemoryEntries m
             WHERE m.IsEffective = 1 AND (m.ConversationId = $id AND COALESCE(m.ThroughMessageId, 0) <= $through
                 AND ($through = 2147483647 OR m.ThroughMessageId IS NOT NULL)
@@ -137,8 +160,29 @@ public sealed partial class ConversationStore
         var candidates = new List<MemoryCandidate>();
         while (reader.Read())
             candidates.Add(new(reader.GetInt32(0), reader.GetInt32(1), new(reader.GetString(2),
-                JsonSerializer.Deserialize<string[]>(reader.GetString(3)) ?? [], reader.GetString(4), reader.GetString(5), reader.GetInt32(6))));
+                JsonSerializer.Deserialize<string[]>(reader.GetString(3)) ?? [], reader.GetString(4), reader.GetString(5), reader.GetInt32(6),
+                reader.IsDBNull(7) ? null : reader.GetInt32(7)), reader.GetBoolean(8)));
         return candidates;
+    }
+
+    public bool MatchesRevokedMemoryTopic(int id, string query)
+    {
+        if (query.Length == 0)
+            return false;
+        using var db = Open();
+        using var command = Command(db, $"""
+            SELECT EXISTS (
+                SELECT 1 FROM ReplyMemorySources dependency
+                JOIN Messages reply ON reply.Id = dependency.ReplyId
+                JOIN MemoryEntries m ON m.Id = dependency.MemoryId
+                JOIN json_each(m.Keywords) keyword
+                WHERE reply.ConversationId = $id AND reply.IsEffective = 1 AND m.ConversationId <> $id
+                  AND keyword.type = 'text' AND length(keyword.value) >= 2
+                  AND instr(lower($query), lower(keyword.value)) > 0
+                  AND NOT EXISTS (SELECT 1 FROM CurrentMemories current
+                    WHERE current.Id = m.Id AND {IsExternalGranted}))
+            """, null, ("$id", id), ("$query", query));
+        return Convert.ToInt32(command.ExecuteScalar()) == 1;
     }
 
     public IReadOnlyDictionary<int, int[]> ReadReplyDependencies(int id)
@@ -181,7 +225,17 @@ public sealed partial class ConversationStore
             ? "INSERT OR IGNORE INTO MemoryInheritance VALUES ($target, $source)"
             : "DELETE FROM MemoryInheritance WHERE TargetConversationId = $target AND SourceConversationId = $source";
         using var change = Command(db, sql, tx, ("$target", target), ("$source", source));
-        if (change.ExecuteNonQuery() > 0)
+        var changed = change.ExecuteNonQuery();
+        if (!enabled)
+        {
+            using var clear = Command(db, """
+                DELETE FROM MemoryReferences
+                WHERE TargetConversationId = $target AND SourceMemoryEntryId IN (
+                    SELECT Id FROM MemoryEntries WHERE ConversationId = $source)
+                """, tx, ("$target", target), ("$source", source));
+            changed += clear.ExecuteNonQuery();
+        }
+        if (changed > 0)
             TouchRevision(db, tx, target);
         tx.Commit();
     }
@@ -244,6 +298,7 @@ public sealed partial class ConversationStore
             INSERT INTO ReplyMemorySources (ReplyId, MemoryId) SELECT $end, value FROM json_each($ids)
             """, tx, ("$end", end), ("$ids", JsonSerializer.Serialize(externalIds)));
         dependencies.ExecuteNonQuery();
+        RefreshTitleDraft(db, tx, id);
         tx.Commit();
         return end;
     }
@@ -270,6 +325,7 @@ public sealed partial class ConversationStore
         }
         else
             InvalidateTurn(db, tx, id, Convert.ToInt32(user.ExecuteScalar()), expectedLast);
+        RefreshTitleDraft(db, tx, id);
         tx.Commit();
     }
 

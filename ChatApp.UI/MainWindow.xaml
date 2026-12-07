@@ -5,25 +5,41 @@
         Title="ChatApp 轻量对话" Width="900" Height="720" MinWidth="490" MinHeight="460"
         Background="{DynamicResource Paper}" Foreground="{DynamicResource Ink}"
         FontFamily="Inter, PingFang SC, Microsoft YaHei UI, sans-serif">
-  <Grid RowDefinitions="Auto,*,Auto">
-    <ui:ContourBackground Grid.Row="1" />
-    <Border Background="{StaticResource CommandBar}">
+  <Grid RowDefinitions="Auto,*">
+    <ui:ContourBackground x:Name="Contours" Grid.Row="1" />
+    <Border x:Name="AppCommandBar" Background="{StaticResource CommandBar}" ZIndex="2">
       <Grid ColumnDefinitions="Auto,*,Auto" Margin="24,10">
-        <TextBlock Text="CHATAPP" FontFamily="{StaticResource DisplayFont}" FontStretch="Expanded"
+        <TextBlock x:Name="BrandTitle" Text="CHATAPP" FontFamily="{StaticResource DisplayFont}" FontStretch="Expanded"
                    FontSize="21" FontWeight="Bold" LetterSpacing="2" Foreground="White" VerticalAlignment="Center" />
+        <TextBlock x:Name="CompactTitle" Grid.ColumnSpan="2" IsVisible="False"
+                   Foreground="White" FontSize="17" FontWeight="Bold" MaxLines="1"
+                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,12,0" />
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+          <StackPanel x:Name="CompactActions" Orientation="Horizontal" Spacing="6" IsVisible="False">
+            <Button Classes="rowAction" Content="故事与角色" Click="OpenStory" />
+            <Button Classes="rowAction" Content="记忆" Click="OpenMemoryChoices" />
+          </StackPanel>
+          <Button x:Name="CompactMore" Classes="rowAction" Content="更多" IsVisible="False">
+            <Button.Flyout>
+              <MenuFlyout>
+                <MenuItem Header="故事与角色" Click="OpenStory" />
+                <MenuItem Header="记忆" Click="OpenMemoryChoices" />
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
           <Button x:Name="ListButton" Classes="command" Content="返回会话列表" IsVisible="False" Click="OpenConversations" />
+          <Button x:Name="ArchiveButton" Classes="command" Content="归档" Click="OpenArchive" />
           <Button x:Name="SettingsButton" Classes="command" Content="设置" Click="OpenSettings" />
         </StackPanel>
       </Grid>
     </Border>
 
-    <Grid Grid.Row="1" MaxWidth="784" Margin="24,22">
+    <Grid x:Name="PageHost" Grid.Row="1" MaxWidth="784" Margin="24,22">
       <Grid x:Name="ConversationListPage" RowDefinitions="Auto,Auto,*">
         <Grid ColumnDefinitions="*,Auto" Margin="0,8,0,17">
           <StackPanel Spacing="3">
-            <TextBlock Classes="eyebrow pageLabel" Text="// CONVERSATIONS" />
-            <TextBlock Classes="heading" Text="会话列表" />
+            <TextBlock x:Name="ListLabel" Classes="eyebrow pageLabel" Text="// CONVERSATIONS" />
+            <TextBlock x:Name="ListHeading" Classes="heading" Text="会话列表" />
           </StackPanel>
           <Button x:Name="NewButton" Grid.Column="1" Classes="primary" Content="新建"
                   VerticalAlignment="Bottom" MinWidth="104" Click="CreateConversation" />
@@ -39,41 +55,58 @@
             <Path Width="42" Height="38" Stretch="Uniform" Stroke="{DynamicResource Ink}"
                   StrokeThickness="1.35" HorizontalAlignment="Left"
                   Data="M 7,6 H 34 V 24 H 18 L 11,30 V 24 H 7 Z M 38,13 H 42 V 32 H 36 V 38 L 29,32 H 18 M 13,13 H 28 M 13,18 H 24" />
-            <TextBlock Text="还没有会话。选择「新建」开始聊天。" TextWrapping="Wrap" FontSize="15" />
+            <TextBlock x:Name="EmptyListText" Text="还没有会话。选择「新建」开始聊天。" TextWrapping="Wrap" FontSize="15" />
           </StackPanel>
         </Border>
-        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer x:Name="ConversationListScroll" Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
           <StackPanel x:Name="ConversationItems" />
         </ScrollViewer>
       </Grid>
 
-      <Grid x:Name="ChatPage" IsVisible="False" RowDefinitions="Auto,*,Auto">
-        <StackPanel Spacing="5">
-          <TextBlock Classes="eyebrow pageLabel" Text="// CONVERSATION" />
-          <TextBlock x:Name="ConversationTitle" Classes="heading" TextWrapping="Wrap"
-                     MaxLines="2" TextTrimming="CharacterEllipsis" />
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-            <Border Classes="rule" />
-            <WrapPanel Grid.Column="1">
-              <Button x:Name="StoryButton" Classes="rowAction" Content="故事与角色" Click="OpenStory" IsVisible="False" />
-              <Button Classes="rowAction" Content="引用其他会话的记忆" Click="OpenMemoryChoices" />
-            </WrapPanel>
+      <Grid x:Name="ChatPage" IsVisible="False" RowDefinitions="*,Auto">
+        <Grid x:Name="ChatBody" Margin="0,0,0,8" ClipToBounds="True">
+          <Grid x:Name="TranscriptSurface">
+            <TextBlock x:Name="EmptyChat" Classes="muted" Text="输入消息，开始对话。"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <ItemsControl x:Name="Transcript">
+              <ItemsControl.Template>
+                <ControlTemplate>
+                  <ScrollViewer x:Name="TranscriptScroll" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsPresenter x:Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}" />
+                  </ScrollViewer>
+                </ControlTemplate>
+              </ItemsControl.Template>
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <VirtualizingStackPanel CacheLength="0.5" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+            </ItemsControl>
           </Grid>
-        </StackPanel>
-        <Grid Grid.Row="1" Margin="0,8,0,14">
-          <TextBlock x:Name="EmptyChat" Classes="muted" Text="输入消息，开始对话。"
-                     HorizontalAlignment="Center" VerticalAlignment="Center" />
-          <ScrollViewer x:Name="TranscriptScroll" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="Transcript" Spacing="12" />
-          </ScrollViewer>
+          <Border x:Name="ReadingHeader" VerticalAlignment="Top"
+                  Background="{DynamicResource Paper}">
+            <Grid RowDefinitions="Auto,*,34">
+              <TextBlock x:Name="ChatLabel" Classes="eyebrow pageLabel" Text="// CONVERSATION" />
+              <TextBlock x:Name="ConversationTitle" Grid.Row="1" Classes="heading"
+                         MaxLines="1" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+              <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBlock x:Name="ConversationTime" Classes="muted" FontSize="12" MinHeight="16"
+                           VerticalAlignment="Center" />
+                <WrapPanel x:Name="ChatActions" Grid.Column="1" ItemSpacing="4">
+                  <Button x:Name="StoryButton" Classes="rowAction" Content="故事与角色" Click="OpenStory" />
+                  <Button Classes="rowAction" Content="记忆" Click="OpenMemoryChoices" />
+                </WrapPanel>
+              </Grid>
+            </Grid>
+          </Border>
         </Grid>
-        <Border Grid.Row="2" Padding="0,10,0,0" BorderBrush="{DynamicResource Ink}" BorderThickness="0,1,0,0">
+        <Border x:Name="ComposerPanel" Grid.Row="1" Padding="0,10,0,0" BorderBrush="{DynamicResource Ink}" BorderThickness="0,1,0,0">
           <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="10">
-            <WrapPanel x:Name="AuthorOptions" Grid.ColumnSpan="2" IsVisible="False">
+            <WrapPanel x:Name="AuthorOptions" Grid.Row="1" Grid.ColumnSpan="2" IsVisible="False">
               <CheckBox x:Name="DirectorOption" Content="对话控制" Margin="0,0,12,0" />
               <CheckBox x:Name="LoreOption" Content="本轮联网" IsCheckedChanged="LoreOptionChanged" />
             </WrapPanel>
-            <StackPanel x:Name="LoreTerms" Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8" IsVisible="False" Margin="0,0,0,8">
+            <StackPanel x:Name="LoreTerms" Grid.Row="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8" IsVisible="False" Margin="0,0,0,8">
               <TextBox x:Name="LoreRole" PlaceholderText="公开角色名" MaxLength="80" MinWidth="128" />
               <TextBox x:Name="LoreWork" PlaceholderText="作品名（可选）" MaxLength="80" MinWidth="128" />
             </StackPanel>
@@ -110,6 +143,7 @@
           <StackPanel Spacing="16" Margin="0,1,12,12">
             <StackPanel Spacing="6">
               <TextBlock Classes="fieldLabel" Text="API Key" />
+              <TextBlock x:Name="KeyState" TextWrapping="Wrap" FontSize="13" />
               <TextBox x:Name="ApiKey" PasswordChar="●" PlaceholderText="输入 API Key" AutomationProperties.Name="API Key" />
             </StackPanel>
             <StackPanel Spacing="6">
@@ -138,8 +172,8 @@
 
       <Grid x:Name="MemoryPage" IsVisible="False" RowDefinitions="Auto,Auto,*,Auto">
         <StackPanel Spacing="3">
-          <TextBlock Classes="eyebrow pageLabel" Text="// MEMORY SOURCES" />
-          <TextBlock Classes="heading" Text="引用其他会话的记忆" TextWrapping="Wrap" />
+          <TextBlock Classes="eyebrow pageLabel" Text="// MEMORY" />
+          <TextBlock Classes="heading" Text="会话记忆" TextWrapping="Wrap" />
         </StackPanel>
         <StackPanel Grid.Row="1" Spacing="12" Margin="0,12">
           <Border Classes="rule" />
@@ -152,7 +186,9 @@
       </Grid>
     </Grid>
 
-    <Border x:Name="StatusBar" Grid.Row="2" IsVisible="False" Background="{DynamicResource Panel}"
+    <Canvas x:Name="TransitionOverlay" Grid.RowSpan="2" ZIndex="3" IsHitTestVisible="False" ClipToBounds="True" />
+    <Canvas x:Name="ReadingOverlay" Grid.RowSpan="2" ZIndex="3" IsHitTestVisible="False" ClipToBounds="True" />
+    <Border x:Name="StatusBar" Grid.Row="1" VerticalAlignment="Bottom" IsHitTestVisible="False" IsVisible="False" Background="{DynamicResource Panel}"
             BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,0">
       <Grid MaxWidth="784" Margin="24,10" ColumnDefinitions="Auto,*" ColumnSpacing="10">
         <Border Width="10" Height="10" Background="{StaticResource Signal}" VerticalAlignment="Center" />

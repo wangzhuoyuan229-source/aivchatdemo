@@ -6,6 +6,8 @@ namespace ChatApp.UI.Controls;
 
 public sealed class CutCornerBorder : Border
 {
+    protected override System.Type StyleKeyOverride => typeof(Border);
+
     protected override Size ArrangeOverride(Size finalSize)
     {
         const double cut = 8;

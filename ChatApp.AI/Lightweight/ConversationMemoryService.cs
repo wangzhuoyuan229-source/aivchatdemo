@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Encodings.Web;
 using System.Text.RegularExpressions;
 using ChatApp.Core.Lightweight;
 using ChatApp.Infrastructure.Lightweight;
@@ -7,6 +8,7 @@ namespace ChatApp.AI.Lightweight;
 
 internal sealed partial class ConversationMemoryService(ConversationStore store, IChatModel model)
 {
+    private static readonly JsonSerializerOptions KeyJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly HashSet<string> CommonTerms = new(StringComparer.OrdinalIgnoreCase)
     {
         "这个", "那个", "什么", "怎么", "怎样", "如何", "项目", "当前", "可以", "我们", "需要",
@@ -30,6 +32,17 @@ internal sealed partial class ConversationMemoryService(ConversationStore store,
             .ToArray();
     }
 
+    public static IEnumerable<MemoryCandidate> PrioritizeStoryState(
+        int conversationId, IEnumerable<MemoryCandidate> candidates, string input)
+    {
+        var terms = SearchTerms(input);
+        return candidates
+            .Where(item => item.SourceConversationId == conversationId
+                && item.Fact.Attribute.StartsWith("state:", StringComparison.Ordinal))
+            .OrderByDescending(item => Score(item.Fact, terms))
+            .ThenByDescending(item => item.Fact.Attribute is "state:agreement-current" or "state:plan" or "state:knowledge" or "state:presence");
+    }
+
     public async Task<bool> ExtractAsync(Conversation conversation, int throughId, CancellationToken ct)
     {
         var id = conversation.Id;
@@ -40,11 +53,20 @@ internal sealed partial class ConversationMemoryService(ConversationStore store,
             return false;
         var dependencies = store.ReadReplyDependencies(id);
         var eligible = messages.Where(m => m.Id <= end.Id && !m.Director && m.Sources == "[]" && !dependencies.ContainsKey(m.Id)).ToArray();
+        var transcript = ChatOrchestrator.FormatTranscript(eligible);
+        var existingKeys = PrioritizeStoryState(id, store.ReadMemoryCandidates(id, cursor), transcript)
+            .Where(candidate => candidate.Fact.Attribute is "state:agreement-original" or "state:agreement-current"
+                or "state:plan" or "state:knowledge")
+            .Take(12)
+            .Select(candidate => new { subject = candidate.Fact.Subject, attribute = candidate.Fact.Attribute, fact = candidate.Fact.Text })
+            .ToArray();
+        if (existingKeys.Length > 0)
+            transcript += "\n已存事项，仅供识别主题和属性，不能作为新证据：" + JsonSerializer.Serialize(existingKeys, KeyJson);
         const bool author = true;
         var request = new ChatMessage[]
         {
             new(ChatSpeaker.System, ChatPrompts.AuthorMemory),
-            new(ChatSpeaker.User, ChatOrchestrator.FormatTranscript(eligible))
+            new(ChatSpeaker.User, transcript)
         };
         store.ValidateContext(id, conversation.Revision, []);
         var facts = eligible.Length == 0 ? [] : Parse(await model.CompleteAsync(ChatPurpose.Memory, request, ct), eligible, author);

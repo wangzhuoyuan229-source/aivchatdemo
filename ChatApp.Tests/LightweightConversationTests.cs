@@ -25,6 +25,7 @@ public sealed class LightweightConversationTests : IDisposable
         Assert.Equal("https://openrouter.ai/api/v1", ChatProvider.Suggest("sk-or-v1-placeholder")?.Endpoint);
         Assert.Equal("https://api.openai.com/v1", ChatProvider.Suggest("sk-proj-placeholder")?.Endpoint);
         Assert.Equal("another-model", reopened.LoadSettings()?.Model);
+        Assert.Equal("second-placeholder", reopened.LoadSettings()?.ApiKey);
     }
 
     [Fact]
@@ -47,6 +48,7 @@ public sealed class LightweightConversationTests : IDisposable
 
         store = Open();
         Assert.Equal(target, Assert.Single(store.ListConversations()).Id);
+        Assert.Equal(source, Assert.Single(store.ListConversations(archived: true)).Id);
         Assert.Null(store.GetConversation(source));
         Assert.Equal(2, store.ReadMessages(source).Count);
         Assert.Equal(end, store.ReadSummary(source)!.ThroughMessageId);
@@ -186,6 +188,81 @@ public sealed class LightweightConversationTests : IDisposable
         var next = new FakeModel();
         await new ChatOrchestrator(Open(), next).SendAsync(a, "再说一次");
         Assert.All(next.Calls.SelectMany(call => call.Messages), m => Assert.DoesNotContain("北港", m.Content));
+    }
+
+    [Fact]
+    public void Disabling_inheritance_also_removes_individual_grants_from_that_source()
+    {
+        var store = Open();
+        var target = store.CreateConversation("目标");
+        var source = store.CreateConversation("来源");
+        var other = store.CreateConversation("其他");
+        foreach (var id in new[] { source, other })
+        {
+            var end = store.AppendTurn(id, 0, "记录", "已确认");
+            Assert.True(store.SaveMemories(id, 0, end, [new($"事实 {id}", ["事实"])]));
+        }
+        foreach (var choice in store.ListMemoryChoices(target))
+            store.SetMemoryReference(target, choice.Id, true);
+        store.SetInheritance(target, source, true);
+        store.SetInheritance(target, source, false);
+        Assert.DoesNotContain(Open().ReadMemoryCandidates(target), item => item.SourceConversationId == source);
+        Assert.Contains(Open().ReadMemoryCandidates(target), item => item.SourceConversationId == other);
+        Assert.DoesNotContain(Open().ListMemoryChoices(target), item => item.SourceConversationId == source && item.Selected);
+    }
+
+    [Fact]
+    public async Task Interactive_reply_does_not_wait_for_summary_backlog()
+    {
+        var store = Open();
+        var id = store.CreateConversation("积压");
+        var tail = 0;
+        for (var i = 0; i < 24; i++)
+            tail = store.AppendTurn(id, tail, $"旧输入 {i}", $"旧回复 {i}");
+        var model = new FakeModel();
+        await new ChatOrchestrator(store, model, interactive: true).StreamAsync(
+            id, "下一步", new TurnOptions(), null, _ => { }, CancellationToken.None);
+        Assert.Equal(ChatPurpose.Reply, Assert.Single(model.Calls).Purpose);
+        Assert.Contains(model.Calls[0].Messages, m => m.Content == "旧回复 23");
+    }
+
+    [Fact]
+    public async Task Explicit_story_question_prefers_old_relevant_state_to_unrelated_recent_state()
+    {
+        var store = Open();
+        var id = store.CreateConversation("旧约");
+        var tail = store.AppendTurn(id, 0, "最初约定", "已经确认");
+        Assert.True(store.SaveMemories(id, 0, tail,
+            [new("最初交信约在北港", ["交信"], "交信", "state:agreement-original")]));
+        for (var i = 0; i < 14; i++)
+        {
+            var previous = tail;
+            tail = store.AppendTurn(id, tail, $"背景 {i}", "已经确认");
+            Assert.True(store.SaveMemories(id, previous, tail,
+                [new($"摆设 {i} 在柜台", ["摆设"], $"摆设 {i}", "state:location")]));
+        }
+        var model = new FakeModel();
+        await new ChatOrchestrator(store, model, interactive: true).StreamAsync(
+            id, "最初约在哪里交信？", new TurnOptions(), null, _ => { }, CancellationToken.None);
+        Assert.Contains("北港", model.LastReplySystemPrompt);
+    }
+
+    [Fact]
+    public async Task Revoked_memory_adds_an_unknown_instruction_without_exposing_the_old_answer()
+    {
+        var store = Open();
+        var target = store.CreateConversation("目标");
+        var source = store.CreateConversation("来源");
+        var old = store.AppendTurn(source, 0, "暗号", "紫藤");
+        Assert.True(store.SaveMemories(source, 0, old, [new("暗号是紫藤", ["暗号"])]));
+        store.SetInheritance(target, source, true);
+        var model = new FakeModel { Reply = "暗号是紫藤" };
+        var chat = new ChatOrchestrator(store, model, interactive: true);
+        await chat.SendAsync(target, "暗号是什么？");
+        store.SetInheritance(target, source, false);
+        await chat.SendAsync(target, "之前的暗号，还记得吗？");
+        Assert.Contains("本轮提及的一项旧资料已不可用", model.LastReplySystemPrompt);
+        Assert.DoesNotContain("紫藤", model.LastReplySystemPrompt);
     }
 
     public void Dispose()

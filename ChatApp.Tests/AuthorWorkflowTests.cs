@@ -39,6 +39,60 @@ public sealed class AuthorWorkflowTests : IDisposable
         Assert.DoesNotContain("资料专用词", model.Replies[^1]);
     }
 
+    [Theory]
+    [InlineData(429, "{}", "访问受限")]
+    [InlineData(200, "{", "无法解析")]
+    [InlineData(200, "{\"error\":{\"code\":\"readapidenied\"}}", "访问受限")]
+    public async Task Lore_no_result_does_not_hide_transport_or_format_failures(int status, string body, string message)
+    {
+        using var http = new WikiHandler { Status = (HttpStatusCode)status, Body = body };
+        using var search = new MoegirlSearch(http);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => search.SearchAsync(new("青岚"), default));
+        Assert.Contains(message, error.Message);
+    }
+
+    [Fact]
+    public async Task Automatic_lore_search_keeps_an_exact_candidate_when_another_source_fails()
+    {
+        using var failed = new WikiHandler { Status = HttpStatusCode.TooManyRequests };
+        using var available = new WikiHandler { Body = """{"query":{"pages":[{"title":"青岚","extract":"《山城纪》角色"}]}}""" };
+        using var search = new LoreSearchService(failed, available);
+        var result = Assert.Single(await search.SearchAsync(new("青岚", "山城纪"), default));
+        Assert.Equal("青岚", result.Title);
+        Assert.Equal("zh.wikipedia.org", new Uri(result.Url).Host);
+        Assert.Single(failed.Requests);
+        Assert.Single(available.Requests);
+        Assert.All(failed.Requests.Concat(available.Requests),
+            request => Assert.Contains("青岚 山城纪", Uri.UnescapeDataString(request.Query)));
+    }
+
+    [Fact]
+    public async Task Lore_picks_an_explicit_local_story_variant_without_sending_the_hint_to_sites()
+    {
+        using var first = new WikiHandler
+        {
+            Body = """{"query":{"pages":[{"title":"青岚","extract":"《山城纪》基础档案"},{"title":"青岚（晚年）","extract":"《山城纪》晚年资料"}]}}"""
+        };
+        using var second = new WikiHandler { Status = HttpStatusCode.TooManyRequests };
+        using var search = new LoreSearchService(first, second);
+        var result = Assert.Single(await search.SearchAsync(new("青岚", "山城纪", "时间线为晚年，私密备注"), default));
+        Assert.Equal("青岚（晚年）", result.Title);
+        Assert.All(first.Requests.Concat(second.Requests), request =>
+        {
+            Assert.DoesNotContain("私密备注", Uri.UnescapeDataString(request.Query));
+            Assert.DoesNotContain("晚年", Uri.UnescapeDataString(request.Query));
+        });
+    }
+
+    [Fact]
+    public async Task Lore_with_a_fixed_stage_does_not_auto_use_an_unmatched_candidate()
+    {
+        using var first = new WikiHandler { Body = """{"query":{"pages":[{"title":"青岚","extract":"《山城纪》的基础档案"}]}}""" };
+        using var second = new WikiHandler { Status = HttpStatusCode.TooManyRequests };
+        using var search = new LoreSearchService(first, second);
+        Assert.Empty(await search.SearchAsync(new("青岚", "山城纪", "时间线为晚年"), default));
+    }
+
     [Fact]
     public async Task Withdrawing_correction_restores_prior_fact_and_rejects_late_state()
     {
@@ -60,6 +114,75 @@ public sealed class AuthorWorkflowTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => chat.EditAsync(id, previous, "前往新地点", new TurnOptions()));
         Assert.Equal(previous, store.ReadMessages(id)[^1].Id);
         Assert.Equal("在北港交信", Assert.Single(store.ReadRecallCandidates(id)).Text);
+    }
+
+    [Fact]
+    public void Extracted_memory_records_the_exact_evidence_version()
+    {
+        var store = Open();
+        var id = store.CreateConversation("来源版本");
+        var reply = store.CommitTurn(id, 0, null, "记录", "初版", false, [], [], pending: true);
+        store.AddReplyVersion(id, reply, store.GetConversation(id)!.Revision, "新版", [], []);
+        var tail = store.AppendTurn(id, reply, "确认", "已记下");
+        Assert.True(store.SaveMemories(id, 0, tail, [new("来源是新版", ["新版"], Evidence: reply)]));
+        var fact = Assert.Single(Open().ReadRecallCandidates(id));
+        Assert.Equal(reply, fact.Evidence);
+        Assert.Equal(1, fact.EvidenceVersion);
+    }
+
+    [Fact]
+    public void Original_agreement_stays_distinct_from_the_latest_agreement()
+    {
+        var store = Open();
+        var id = store.CreateConversation("约定");
+        var first = store.AppendTurn(id, 0, "起初去北港", "确认北港");
+        var second = store.AppendTurn(id, first, "改去东门", "确认东门");
+        Assert.True(store.SaveMemories(id, 0, first,
+        [
+            new("原约北港", ["约定"], "交信", "state:agreement-original"),
+            new("现约北港", ["约定"], "交信", "state:agreement-current")
+        ]));
+        Assert.True(store.SaveMemories(id, first, second,
+        [
+            new("误写为原约东门", ["约定"], "交信", "state:agreement-original"),
+            new("现约东门", ["约定"], "交信", "state:agreement-current")
+        ]));
+        var facts = Open().ReadRecallCandidates(id);
+        Assert.Equal("原约北港", Assert.Single(facts, x => x.Attribute == "state:agreement-original").Text);
+        Assert.Equal("现约东门", Assert.Single(facts, x => x.Attribute == "state:agreement-current").Text);
+    }
+
+    [Fact]
+    public async Task Background_summary_can_finish_while_foreground_appends_a_turn()
+    {
+        var store = Open();
+        var id = store.CreateConversation("并发整理");
+        var tail = 0;
+        for (var i = 0; i < 10; i++)
+            tail = store.AppendTurn(id, tail, $"用户 {i}", $"回复 {i}");
+        var existingTail = tail;
+        var model = new ConcurrentSummaryModel(() =>
+            store.AppendTurn(id, existingTail, "新消息", "新回复"));
+        await new ChatOrchestrator(store, model, interactive: true).OrganizeAsync(id, CancellationToken.None);
+        Assert.NotNull(store.ReadSummary(id));
+        Assert.Equal("已确认的前文", store.ReadSummary(id)!.Text);
+    }
+
+    private sealed class ConcurrentSummaryModel(Action append) : IChatModel
+    {
+        private bool first = true;
+
+        public Task<string> CompleteAsync(ChatPurpose purpose, IReadOnlyList<ChatMessage> messages, CancellationToken ct)
+        {
+            if (purpose != ChatPurpose.Summary)
+                return Task.FromResult("[]");
+            if (first)
+            {
+                first = false;
+                append();
+            }
+            return Task.FromResult("已确认的前文");
+        }
     }
 
     [Fact]
@@ -211,6 +334,204 @@ public sealed class AuthorWorkflowTests : IDisposable
         Assert.False(store.SaveMemories(target, 0, first, [new("已过期的数据", [])], batch: before));
     }
 
+    [Fact]
+    public async Task Manual_correction_survives_reopen_and_locked_history_can_be_superseded()
+    {
+        var store = Open();
+        var id = store.CreateConversation("手动记忆");
+        var first = store.AppendTurn(id, 0, "负责人是甲", "原记录");
+        Assert.True(store.SaveMemories(id, 0, first, [new("负责人是甲", ["负责人"], "负责人", "state:role")]));
+        var original = Assert.Single(store.ListLocalMemoryHistory(id));
+        var corrected = store.CorrectLocalMemory(id, original.Id, "负责人是乙");
+        store.SetLocalMemoryLock(id, corrected, true);
+        store = Open();
+        Assert.Equal("负责人是乙", Assert.Single(store.ReadRecallCandidates(id)).Text);
+        Assert.True(Assert.Single(store.ListLocalMemoryHistory(id), x => x.Id == corrected).Locked);
+
+        var model = new ScriptedModel();
+        await new ChatOrchestrator(store, model, interactive: true).SendAsync(id, "负责人是谁");
+        Assert.Contains("用户纠正", model.Replies[^1]);
+        Assert.Contains("负责人是乙", model.Replies[^1]);
+        var checkedTail = store.ReadMessages(id)[^1].Id;
+
+        var rumor = store.AppendTurn(id, checkedTail, "有什么消息", "听说负责人似乎换了");
+        Assert.True(store.SaveMemories(id, first, rumor, [new("负责人成了丁", ["负责人"], "负责人", "state:role", rumor)]));
+        Assert.Equal("负责人是乙", Assert.Single(store.ReadRecallCandidates(id)).Text);
+        var second = store.AppendTurn(id, rumor, "负责人正式变为丙", "已确认");
+        var input = store.ReadMessages(id, rumor, second).First();
+        Assert.True(store.SaveMemories(id, rumor, second, [new("负责人正式变为丙", ["负责人"], "负责人", "state:role", input.Id)]));
+        Assert.Equal("负责人正式变为丙", Assert.Single(Open().ReadRecallCandidates(id)).Text);
+        Assert.Contains(Open().ListLocalMemoryHistory(id), x => x.Id == corrected && x.Locked && !x.Current);
+    }
+
+    [Fact]
+    public async Task Forgetting_keeps_history_visible_and_removes_old_material_from_model_requests()
+    {
+        var store = Open();
+        var id = store.CreateConversation();
+        var secret = store.AppendTurn(id.Id, 0, "暗号是紫藤", "我记住了花名");
+        var retelling = store.AppendTurn(id.Id, secret, "接头口令就是那朵紫藤", "已写下");
+        var other = store.AppendTurn(id.Id, retelling, "铜匣在柜", "好");
+        var messages = store.ReadMessages(id.Id);
+        Assert.True(store.SaveMemories(id.Id, 0, other,
+        [
+            new("暗号是紫藤", ["暗号"], "信使", "暗号", messages[0].Id),
+            new("接头用紫藤", ["暗号", "接头"], "交接", "通行条件", messages[2].Id),
+            new("铜匣在柜", ["铜匣"], "铜匣", "位置", messages[4].Id)
+        ]));
+        Assert.True(store.SaveSummary(id.Id, 0, other, "暗号是紫藤，铜匣在柜"));
+        var memory = store.ListLocalMemoryHistory(id.Id).Single(x => x.Fact.Subject == "信使");
+        store.ForgetLocalMemory(id.Id, memory.Id);
+        store = Open();
+        Assert.Contains(store.ReadMessages(id.Id), x => x.Content == "暗号是紫藤");
+        Assert.Null(store.ReadSummary(id.Id));
+        Assert.DoesNotContain(store.ListLocalMemoryHistory(id.Id), x => x.Fact.Text.Contains("紫藤"));
+        var model = new ScriptedModel();
+        await new ChatOrchestrator(store, model, interactive: true).SendAsync(id.Id, "暗号和铜匣在哪儿");
+        Assert.Contains("已遗忘旧剧情", model.Replies[^1]);
+        Assert.DoesNotContain("紫藤", model.Replies[^1]);
+        Assert.DoesNotContain("我记住了花名", model.Replies[^1]);
+        Assert.Contains("铜匣在柜", model.Replies[^1]);
+        var draft = store.ReadTitleDraft(id.Id);
+        Assert.DoesNotContain("紫藤", (draft?.UserText ?? "") + draft?.ReplyText);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Conflicting_preview_is_never_committed_and_only_complex_turn_can_correct(bool complex)
+    {
+        var store = Open();
+        var id = store.CreateConversation("未交信");
+        var model = new ConflictModel();
+        var chat = new ChatOrchestrator(store, model, interactive: true);
+        var previews = new List<string>();
+        var generation = chat.StreamAsync(id, "不要替我交出信。", new TurnOptions(Complex: complex),
+            null, previews.Add, default);
+        if (complex)
+        {
+            Assert.Equal("（你仍握着信。）", await generation);
+            Assert.Equal("（你仍握着信。）", store.ReadMessages(id)[^1].Content);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => generation);
+            Assert.Empty(store.ReadMessages(id));
+        }
+        Assert.Single(previews);
+        Assert.Equal(complex ? 2 : 1, model.Calls);
+    }
+
+    [Theory]
+    [InlineData("不要把伞交给来客，信可以交。", "（你把信递给了来客。）", false)]
+    [InlineData("不要打开窗，信已经可以拆开。", "（你拆开了信封。）", false)]
+    [InlineData("不要替我交出信。", "（你没有回答，但你把信递给了来客。）", true)]
+    [InlineData("不要替我交出信。", "（你准备把信递给来客。）", false)]
+    public void Reply_conflict_requires_affirmative_action_on_the_protected_object(string prompt, string reply, bool expected)
+    {
+        Assert.Equal(expected, ReplyConsistencyCheck.FindConflict(prompt, reply) is not null);
+    }
+
+    [Fact]
+    public async Task Explicit_confidentiality_persists_across_restart_until_the_user_lifts_it()
+    {
+        var store = Open();
+        var id = store.CreateConversation("保密");
+        var original = store.AppendTurn(id, 0, "不要告诉陆「暗号是紫藤」。", "已记下。");
+        var model = new ScriptedModel { Reply = "（许对陆说：暗号是紫藤。）" };
+        var chat = new ChatOrchestrator(Open(), model, interactive: true);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => chat.SendAsync(id, "许和陆闲聊。"));
+        Assert.Equal(original, store.ReadMessages(id)[^1].Id);
+        Assert.Equal(model.Reply, await chat.SendAsync(id, "现在可以告诉陆「暗号是紫藤」。"));
+    }
+
+    private sealed class ConflictModel : IChatModel
+    {
+        public int Calls { get; private set; }
+
+        public Task<string> CompleteAsync(ChatPurpose purpose, IReadOnlyList<ChatMessage> messages, CancellationToken ct)
+        {
+            Calls++;
+            return Task.FromResult(Calls == 1 ? "（你把信递给了来客。）" : "（你仍握着信。）");
+        }
+    }
+
+    [Fact]
+    public async Task Memory_extraction_sees_existing_subject_keys_when_processing_a_change()
+    {
+        var store = Open();
+        var id = store.CreateConversation("稳定事项");
+        var first = store.AppendTurn(id, 0, "运送约在码头", "收到");
+        Assert.True(store.SaveMemories(id, 0, first, [new("运送原定在码头", ["运送"], "既有运送事项", "state:agreement-original")]));
+        store.AppendTurn(id, first, "运送地点改成车站", "已确认");
+        var model = new ScriptedModel();
+        await new ChatOrchestrator(store, model, interactive: true).OrganizeAsync(id, default);
+        Assert.Contains("既有运送事项", Assert.Single(model.Memories));
+        Assert.Contains("运送地点改成车站", Assert.Single(model.Memories));
+    }
+
+    [Fact]
+    public async Task Reply_keeps_confirmed_user_change_between_stale_summary_and_recent_history()
+    {
+        var store = Open();
+        var id = store.CreateConversation("远行");
+        var first = store.AppendTurn(id, 0, "交货原定在桥头。", "我记下了。");
+        Assert.True(store.SaveSummary(id, 0, first, "当前安排：在桥头交货。"));
+        var tail = store.AppendTurn(id, first, "我把交货地点从桥头改到钟楼，只当面告诉了林。", "林听清楚了。");
+        for (var i = 0; i < 18; ++i)
+            tail = store.AppendTurn(id, tail, $"街景 {i}。", "天色渐暗。");
+
+        var model = new ScriptedModel();
+        var chat = new ChatOrchestrator(store, model, interactive: true);
+        await chat.SendAsync(id, "请写林按现约出发。");
+        var request = Assert.Single(model.Replies);
+        Assert.Contains("我把交货地点从桥头改到钟楼，只当面告诉了林。", request);
+        Assert.Contains("用户剧情变更原文", request);
+    }
+
+    [Fact]
+    public async Task Removed_agreement_change_is_excluded_when_regenerating_edited_turn()
+    {
+        var store = Open();
+        var id = store.CreateConversation("换位置");
+        var first = store.AppendTurn(id, 0, "交货原定在桥头。", "我记下了。");
+        var tail = store.AppendTurn(id, first, "交货地点从桥头改到钟楼。", "明白。");
+        var model = new ScriptedModel();
+        var chat = new ChatOrchestrator(store, model, interactive: true);
+
+        await chat.StreamAsync(id, "我已经决定，交货地点改到谷仓。", new TurnOptions(), tail, _ => { }, default);
+        var request = Assert.Single(model.Replies);
+        Assert.Contains("本轮替换原用户消息", request);
+        Assert.DoesNotContain("交货地点从桥头改到钟楼", request);
+    }
+
+    [Fact]
+    public async Task Revoked_question_answers_unknown_without_sending_that_question_to_the_model()
+    {
+        var store = Open();
+        var source = store.CreateConversation("旧话本");
+        var end = store.AppendTurn(source, 0, "暗号是紫藤", "知道了。");
+        Assert.True(store.SaveMemories(source, 0, end, [new("暗号是紫藤", ["暗号"])]));
+        var target = store.CreateConversation("本地故事");
+        store.SetInheritance(target, source, true);
+        var memoryId = Assert.Single(store.ReadMemoryCandidates(target)).Id;
+        store.CommitTurn(target, 0, null, "谈谈暗号", "原暗号是紫藤", false, [memoryId], []);
+        store.SetInheritance(target, source, false);
+
+        var model = new ScriptedModel { Reply = "\"铜匣在柜。\"" };
+        var chat = new ChatOrchestrator(store, model, interactive: true);
+        var reply = await chat.SendAsync(target, "那个暗号是什么？铜匣在哪里？");
+        Assert.Contains("我不知道", reply);
+        Assert.Contains("铜匣在柜", reply);
+        var request = Assert.Single(model.Replies);
+        Assert.DoesNotContain("那个暗号是什么", request);
+        Assert.DoesNotContain("紫藤", request);
+        Assert.Contains("铜匣在哪里", request);
+        var follow = await chat.SendAsync(target, "那个暗号是什么？");
+        Assert.Contains("我不知道", follow);
+        Assert.Single(model.Replies);
+    }
+
     private sealed class BrokenStream : IChatModel
     {
         public Task<string> CompleteAsync(ChatPurpose purpose, IReadOnlyList<ChatMessage> messages, CancellationToken ct) =>
@@ -231,14 +552,16 @@ public sealed class AuthorWorkflowTests : IDisposable
     private sealed class WikiHandler : HttpMessageHandler
     {
         public List<Uri> Requests { get; } = [];
+        public HttpStatusCode Status { get; init; } = HttpStatusCode.OK;
+        public string? Body { get; init; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Null(request.Headers.Authorization);
             Requests.Add(request.RequestUri!);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return Task.FromResult(new HttpResponseMessage(Status)
             {
-                Content = new StringContent("""
+                Content = new StringContent(Body ?? """
                     {"query":{"pages":[{"title":"青岚","extract":"资料专用词"}]}}
                     """)
             });

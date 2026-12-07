@@ -8,7 +8,7 @@ using Microsoft.SemanticKernel.Connectors.OpenAI;
 
 namespace ChatApp.AI.Lightweight;
 
-public enum ChatPurpose { Reply, Summary, Memory, Probe }
+public enum ChatPurpose { Reply, Summary, Memory, Probe, Title }
 public enum ChatSpeaker { System, User, Assistant }
 public sealed record ChatMessage(ChatSpeaker Speaker, string Content);
 
@@ -28,11 +28,12 @@ public sealed class RemoteChatModel : IChatModel, IDisposable
 {
     private readonly HttpClient client;
     private readonly Kernel kernel;
+    private Kernel? utilityKernel;
     private readonly AiSettings settings;
 
-    public RemoteChatModel(ChatConnection connection, bool probe = false)
+    public RemoteChatModel(ChatConnection connection, bool probe = false, bool title = false)
         : this(connection, KernelFactory.CreateChatHttpClient(connection.Endpoint,
-            probe ? TimeSpan.FromSeconds(20) : null))
+            title ? TimeSpan.FromSeconds(15) : probe ? TimeSpan.FromSeconds(20) : null))
     {
     }
 
@@ -51,7 +52,7 @@ public sealed class RemoteChatModel : IChatModel, IDisposable
                 ChatModel = connection.Model,
                 EmbeddingModel = string.Empty
             };
-            kernel = KernelFactory.Build(settings, chatHttpClient: client);
+            kernel = KernelFactory.Build(settings, chatHttpClient: client, normalizeDeepSeekChatTokens: true);
         }
         catch
         {
@@ -66,15 +67,21 @@ public sealed class RemoteChatModel : IChatModel, IDisposable
         var maxTokens = purpose switch
         {
             ChatPurpose.Reply => 3200,
-            ChatPurpose.Summary => 750,
-            ChatPurpose.Memory => 450,
+            ChatPurpose.Summary => 1200,
+            ChatPurpose.Memory => 1600,
+            ChatPurpose.Title => 64,
             _ => 64
         };
         var execution = new OpenAIPromptExecutionSettings { MaxTokens = maxTokens };
         if (purpose != ChatPurpose.Reply && KernelFactory.UsesSiliconFlowDeepSeekV4Flash(settings))
             execution.ExtensionData = new Dictionary<string, object> { ["enable_thinking"] = false };
-        var service = kernel.GetRequiredService<IChatCompletionService>();
-        var reply = await service.GetChatMessageContentAsync(history, execution, kernel, ct);
+        var official = client.BaseAddress!.IdnHost.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase);
+        var utility = purpose == ChatPurpose.Title || (official && purpose != ChatPurpose.Reply);
+        var selectedKernel = utility
+            ? utilityKernel ??= KernelFactory.Build(settings, chatHttpClient: client, titleRequest: true)
+            : kernel;
+        var service = selectedKernel.GetRequiredService<IChatCompletionService>();
+        var reply = await service.GetChatMessageContentAsync(history, execution, selectedKernel, ct);
         if (reply.InnerContent is OpenAI.Chat.ChatCompletion completion &&
             completion.FinishReason != OpenAI.Chat.ChatFinishReason.Stop)
             throw new InvalidOperationException("聊天模型未完整结束本次输出，请重试。");
