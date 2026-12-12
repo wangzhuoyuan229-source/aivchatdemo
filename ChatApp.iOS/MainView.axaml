@@ -1,0 +1,12 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ChatApp.iOS.MainView">
+    <StackPanel Margin="24" Spacing="12">
+        <TextBlock Text="ChatApp Lite" FontSize="24" FontWeight="SemiBold" />
+        <TextBox PlaceholderText="输入文字以验证键盘"
+                 AutomationProperties.Name="测试输入"
+                 TextWrapping="Wrap"
+                 AcceptsReturn="True"
+                 MinHeight="44" />
+    </StackPanel>
+</UserControl>
